@@ -104,7 +104,10 @@ most unsupported islands, then reinforce deficient independent routes, preferrin
 shorter total gaps and better landings on ties. Only gaps between existing pieces receive
 material. Selection is deterministic and sampled in 5-degree increments, not a guarantee
 of the mathematical minimum number of lines. `bridge_max_length` limits each gap, not
-the total alignment length. An island that no alignment can still reach once the others are
+the total alignment length, relative to a gap on a least-cost path toward the main piece.
+For links between islands, the limit of either endpoint can permit the gap; a nearby
+neighbour's shorter route does not prevent an island from reaching the main piece.
+An island that no alignment can still reach once the others are
 placed gets the best straight bridge that meets the same rules, off any shared axis.
 
 In Aligned, the minimum angle is the smaller angle between different undirected line

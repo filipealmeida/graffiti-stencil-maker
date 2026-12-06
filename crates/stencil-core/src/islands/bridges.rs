@@ -459,12 +459,16 @@ pub(super) fn plan(
     }
     let mut seeds = Vec::new();
     let mut shortest = vec![f64::INFINITY; n];
+    let mut toward_frame = vec![f64::INFINITY; n];
     for path in primary {
         let mut start = 0;
         for j in 1..path.len() {
             if label[path[j]] != 0 {
                 if j > start + 1 {
                     let link = Link::new(path[start..=j].to_vec(), label, false);
+                    // Primary paths run toward the frame; a nearer loose neighbour must not limit this gap.
+                    toward_frame[link.ends[0] as usize] =
+                        toward_frame[link.ends[0] as usize].min(link.holes().len() as f64);
                     for &l in &link.ends {
                         shortest[l as usize] = shortest[l as usize].min(link.holes().len() as f64);
                     }
@@ -474,13 +478,20 @@ pub(super) fn plan(
             }
         }
     }
+    if spacing == BridgeSpacing::Aligned {
+        shortest = toward_frame;
+    }
     let reach = |i: usize| {
         let shortest = if shortest[i].is_finite() {
             shortest[i]
         } else {
             radius as f64
         };
-        let factor = if spread { max_length } else { 4.0 };
+        let factor = if spread || spacing == BridgeSpacing::Aligned {
+            max_length
+        } else {
+            4.0
+        };
         factor * shortest.max(radius as f64) + 4.0 * radius as f64
     };
     if spacing == BridgeSpacing::Aligned {

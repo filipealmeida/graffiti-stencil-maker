@@ -149,7 +149,14 @@ fn candidates(
                 if let Some((from, start)) = previous {
                     let source = planner.label[from] as usize;
                     let length = (point[0] - start[0]).hypot(point[1] - start[1]);
-                    if empty && source != l && length <= reach(source).min(reach(l)) {
+                    let limit = if source == planner.plan.frame as usize {
+                        reach(l)
+                    } else if l == planner.plan.frame as usize {
+                        reach(source)
+                    } else {
+                        reach(source).max(reach(l))
+                    };
+                    if empty && source != l && length <= limit {
                         gaps.push(Gap {
                             ends: [source, l],
                             axis: [start, point],
@@ -434,6 +441,51 @@ mod tests {
             plan.paths.iter().map(|p| p.axis).collect::<Vec<_>>(),
             again.paths.iter().map(|p| p.axis).collect::<Vec<_>>(),
         );
+    }
+
+    #[test]
+    fn nearby_loose_islands_do_not_limit_the_gap_to_the_frame() {
+        let w = 100;
+        let label: Vec<_> = (0..w * 60)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if x < 8 {
+                    1
+                } else if (20..40).contains(&y) && (50..60).contains(&x) {
+                    2
+                } else if (20..40).contains(&y) && (65..75).contains(&x) {
+                    3
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let (grid, plan) = run(&label, w, 1, 15.0, None);
+        assert_eq!(label_islands(&grid).0, 0);
+        assert_eq!(&plan.routes[2..], &[1, 1]);
+        assert_eq!(plan.paths.len(), 2);
+    }
+
+    #[test]
+    fn a_supported_neighbours_short_link_does_not_limit_reinforcement() {
+        let w = 100;
+        let label: Vec<_> = (0..w * 60)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if x < 5 {
+                    1
+                } else if (20..40).contains(&y) && (8..28).contains(&x) {
+                    2
+                } else if (20..40).contains(&y) && (70..90).contains(&x) {
+                    3
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let (grid, plan) = run(&label, w, 3, 0.0, None);
+        assert_eq!(label_islands(&grid).0, 0);
+        assert_eq!(&plan.routes[2..], &[3, 3]);
     }
 
     #[test]
