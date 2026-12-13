@@ -1358,10 +1358,12 @@ test('a Cut sheet lists its sheets and parts with SVG and DXF downloads', async 
   await page.locator('.react-flow__node').filter({ hasText: 'Cut sheet' }).first().dispatchEvent('dblclick')
   const panel = page.locator('aside.tilepanel')
   await expect(panel).toContainText('Sheets', { timeout: 120_000 })
+  await expect(panel).toContainText('do not compensate again in CAM')
   // the files are drawn by the engine when the button is clicked
   const dxfDl = page.waitForEvent('download')
   await panel.getByRole('button', { name: 'DXF' }).first().click()
-  expect(readFileSync((await (await dxfDl).path())!, 'utf8')).toContain('CUT_2_OUTER')
+  const compensated = readFileSync((await (await dxfDl).path())!, 'utf8')
+  expect(compensated).toContain('CUT_2_OUTER')
   const svgDl = page.waitForEvent('download')
   await panel.getByRole('button', { name: 'SVG' }).first().click()
   expect(readFileSync((await (await svgDl).path())!, 'utf8')).toContain('<svg')
@@ -1376,6 +1378,14 @@ test('a Cut sheet lists its sheets and parts with SVG and DXF downloads', async 
   expect(await boxes.evaluateAll((els) => els.filter((e) => (e as HTMLInputElement).checked).length)).toBe(1)
   await panel.getByRole('button', { name: 'all', exact: true }).click()
   expect(await boxes.evaluateAll((els) => els.every((e) => (e as HTMLInputElement).checked))).toBe(true)
+  await page.locator('.bench').getByLabel('Compensate paths for tool').uncheck()
+  await expect(panel).toContainText('Nominal contours', { timeout: 120_000 })
+  const nominalDl = page.waitForEvent('download')
+  await panel.getByRole('button', { name: 'DXF' }).first().click()
+  const nominal = readFileSync((await (await nominalDl).path())!, 'utf8')
+  expect(nominal).toContain('CUT_1_INNER')
+  expect(nominal).toContain('CUT_2_OUTER')
+  expect(nominal).not.toEqual(compensated)
 })
 
 test('menus are exclusive and dismissable, minimap hides when empty', async ({ page }) => {

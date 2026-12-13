@@ -104,6 +104,7 @@ pub(in crate::graph) fn run_cut_sheet(
         &crate::cut_sheet::Params {
             laser,
             tool: p.f("tool_mm"),
+            compensate: p.b("compensate"),
             bridge: p.f("bridge_mm"),
             bridges_per_island: p.f("bridges_per_island") as usize,
             sheet_w: p.f("sheet_w"),

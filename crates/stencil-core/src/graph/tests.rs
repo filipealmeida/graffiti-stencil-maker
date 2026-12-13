@@ -27,6 +27,47 @@ fn test_png() -> Vec<u8> {
     out.into_inner()
 }
 
+#[test]
+fn cut_sheet_exports_nominal_or_compensated_paths() {
+    let mut e = Engine::new();
+    let id = e.add_image(test_png()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut graph = json!({
+        "nodes": [
+            {"id": "s", "type": "source", "params": {"image_id": id, "resolution": 120}},
+            {"id": "t", "type": "threshold", "params": {}},
+            {"id": "tr", "type": "trace", "params": {}},
+            {"id": "cut", "type": "cut_sheet", "params": {"width_mm": 100.0, "margin_mm": 8.0, "tool_mm": 2.0}}
+        ],
+        "edges": [
+            {"from": ["s", "image"], "to": ["t", "image"]},
+            {"from": ["t", "mask"], "to": ["tr", "mask"]},
+            {"from": ["tr", "shapes"], "to": ["cut", "shapes"]}
+        ]
+    });
+    for compensated in [true, false] {
+        if !compensated {
+            graph["nodes"][3]["params"]["compensate"] = json!(false);
+        }
+        let result = e.run(&graph, None, &|| 0.0);
+        assert_eq!(result["nodes"]["cut"]["state"], "done", "{result}");
+        let key = result["nodes"]["cut"]["key"].as_str().unwrap();
+        let Some(Value::Cuts(cuts)) = e.value(key, "cuts") else {
+            panic!("missing cut sheet");
+        };
+        assert_eq!(cuts.info()["compensated"], compensated);
+        let piece = &cuts.pieces[0];
+        assert!((piece.w - if compensated { 102.0 } else { 100.0 }).abs() < 0.01);
+        assert!(piece.bridges > 0);
+        let dxf = String::from_utf8(cuts.file(&format!("{}.dxf", piece.name)).unwrap()).unwrap();
+        assert!(dxf.contains("CUT_1_INNER"));
+        assert!(dxf.contains("CUT_2_OUTER"));
+        assert!(dxf.contains("POLYLINE"));
+    }
+}
+
 fn graph(image_id: &str, thickness: f64) -> Json {
     json!({
         "nodes": [

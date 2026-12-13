@@ -245,6 +245,7 @@
 |---|---|---|---|---|
 | `machine` | Machine | choice | `"laser"` | laser \| router |
 | `tool_mm` | Kerf or bit diameter (mm) | float | `0.2` | 0.05 to 20.0 |
+| `compensate` | Compensate paths for tool | bool | `true` | true \| false |
 | `bridge_mm` | Bridge width (mm) | float | `2.0` | 0.5 to 20.0 |
 | `bridges_per_island` | Bridges per island | int | `1.0` | 1.0 to 6.0 |
 | `sheet_w` | Sheet width (mm, 0 = no sheet) | float | `0.0` | 0.0 to 5000.0 |

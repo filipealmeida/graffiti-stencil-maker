@@ -1,6 +1,6 @@
 //! Cut sheet: the tiles of a plan as flat 2D parts for a laser or a CNC router. Every tile is the material left
-//! round the paint; islands of material are tied to the rest with bridges, and the cut line runs half a kerf (or bit)
-//! off the material, in the paint. The parts are laid out on sheets and exported as SVG and DXF in millimetres.
+//! round the paint; islands of material are tied to the rest with bridges. Paths may be offset for the tool or
+//! left on the material boundary for CAM compensation. Parts are exported as SVG and DXF in millimetres.
 use crate::dxf;
 use crate::tile_export::{clip_polygon, rect_poly};
 use crate::tile_first::Layout;
@@ -16,6 +16,8 @@ pub struct Params {
     pub laser: bool,
     /// Kerf of the laser or diameter of the router bit.
     pub tool: f64,
+    /// Offset paths for the tool rather than leaving compensation to CAM.
+    pub compensate: bool,
     pub bridge: f64,
     pub bridges_per_island: usize,
     /// Sheet size; 0 for no limit (the parts keep the plan's rows).
@@ -49,6 +51,7 @@ pub struct Cuts {
     pub pieces: Vec<Piece>,
     pub sheets: Vec<Sheet>,
     pub tool: f64,
+    pub compensated: bool,
 }
 
 fn area(c: &[Pt]) -> f64 {
@@ -238,7 +241,11 @@ fn cut_tile(art: &[Vec<Pt>], r: [f64; 4], prm: &Params) -> Cut {
         }
         keep = material.overlay(&strips, OverlayRule::Union, FillRule::NonZero);
     }
-    let path = grow(&keep, prm.tool / 2.0, prm.laser);
+    let path = if prm.compensate {
+        grow(&keep, prm.tool / 2.0, prm.laser)
+    } else {
+        keep.clone()
+    };
     // What the tool can reach: wherever its centre fits outside the grown material, swept by its radius. This is a
     // measure, not a cut path, so the contours are thinned to 0.02 mm and the joins mitred: both keep the point
     // count down and the corner error is far below the 0.1 mm² the figure reports.
@@ -327,6 +334,7 @@ pub fn make(layout: &Layout, prm: &Params) -> Result<Cuts, String> {
         pieces,
         sheets,
         tool: prm.tool,
+        compensated: prm.compensate,
     })
 }
 
@@ -596,7 +604,7 @@ impl Cuts {
                     }).collect::<Vec<_>>()})
             })
             .collect();
-        json!({"kind": "cuts", "tool": self.tool, "piece_list": pieces, "sheet_list": sheets, "cut_files": self.file_names()})
+        json!({"kind": "cuts", "tool": self.tool, "compensated": self.compensated, "piece_list": pieces, "sheet_list": sheets, "cut_files": self.file_names()})
     }
 }
 
@@ -608,6 +616,7 @@ mod tests {
         Params {
             laser,
             tool,
+            compensate: true,
             bridge: 2.0,
             bridges_per_island: 1,
             sheet_w: 0.0,
@@ -652,6 +661,30 @@ mod tests {
         assert_eq!(c.islands, 1);
         assert_eq!(c.bridges, 1);
         assert_eq!(c.shapes.len(), 1, "one piece");
+    }
+
+    #[test]
+    fn nominal_contours_keep_bridges_and_leave_tool_compensation_to_cam() {
+        let ring = vec![circle([10.0, 10.0], 7.0), circle([10.0, 10.0], 4.0)];
+        for laser in [true, false] {
+            let mut params = prm(laser, 1.0);
+            let compensated = cut_tile(&ring, [0.0, 0.0, 20.0, 20.0], &params);
+            params.compensate = false;
+            let nominal = cut_tile(&ring, [0.0, 0.0, 20.0, 20.0], &params);
+            assert_eq!(nominal.islands, 1);
+            assert_eq!(nominal.bridges, 1);
+            assert_eq!(nominal.shapes.len(), 1);
+            assert_eq!(nominal.shapes[0].len(), 2);
+            let b = bounds(&nominal.shapes);
+            assert!((b[0]).abs() < 1e-3 && (b[2] - 20.0).abs() < 1e-3, "{b:?}");
+            let b = bounds(&compensated.shapes);
+            assert!(
+                (b[0] + 0.5).abs() < 1e-3 && (b[2] - 20.5).abs() < 1e-3,
+                "{b:?}"
+            );
+            assert!(area(&nominal.shapes[0][1]).abs() > area(&compensated.shapes[0][1]).abs());
+            assert!((nominal.lost_mm2 - compensated.lost_mm2).abs() < 1e-6);
+        }
     }
 
     #[test]

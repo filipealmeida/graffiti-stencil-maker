@@ -44,7 +44,7 @@ export default function CutsPanel({ info, keyOf, hidden, onHidden }: {
         </div>
       ))}
       <div className="v3parts-head"><b>Parts</b><button onClick={() => onHidden(new Set())}>all</button><button onClick={() => onHidden(new Set(pieces.map((p) => p.name)))}>none</button></div>
-      <p className="mut tilepanel-note">Cut line {info.tool} mm off the material. Inner cuts are on layer CUT_1_INNER, outer cuts on CUT_2_OUTER.{lost > 0 ? ` Paint lost to the tool: ${Math.round(lost * 10) / 10} mm².` : ''}</p>
+      <p className="mut tilepanel-note">{info.compensated === false ? `Nominal contours: apply compensation for the ${info.tool} mm tool in CAM and allow room for it between parts and at sheet edges.` : `Paths offset by half the ${info.tool} mm tool size: do not compensate again in CAM.`} Inner cuts are on layer CUT_1_INNER, outer cuts on CUT_2_OUTER.{lost > 0 ? ` Estimated paint lost to the tool: ${Math.round(lost * 10) / 10} mm².` : ''}</p>
       {pieces.map((p) => (
         <div key={p.name} className={hidden.has(p.name) ? 'v3part off' : 'v3part'}>
           <label title={p.name}><input type="checkbox" checked={!hidden.has(p.name)} onChange={() => toggle(p.name)} /> {p.name}</label>

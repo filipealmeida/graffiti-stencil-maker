@@ -354,6 +354,7 @@ pub(super) fn catalogue() -> Vec<NodeDef> {
             params: vec![
                 choice("machine", "Machine", "laser", &["laser", "router"], Some("Tool")),
                 num("tool_mm", "Kerf or bit diameter (mm)", 0.2, 0.05, 20.0, 0.05, Some("Tool"), false),
+                flag("compensate", "Compensate paths for tool", true, Some("Tool")),
                 num("bridge_mm", "Bridge width (mm)", 2.0, 0.5, 20.0, 0.5, Some("Bridges"), false),
                 num("bridges_per_island", "Bridges per island", 1.0, 1.0, 6.0, 1.0, Some("Bridges"), true),
                 num("sheet_w", "Sheet width (mm, 0 = no sheet)", 0.0, 0.0, 5000.0, 10.0, Some("Sheet"), false),
@@ -362,7 +363,7 @@ pub(super) fn catalogue() -> Vec<NodeDef> {
                 num("width_mm", "Plate width (mm, outlines only)", 100.0, 20.0, 2000.0, 1.0, Some("Plate"), false),
                 num("margin_mm", "Margin (mm, outlines only)", 8.0, 0.0, 500.0, 1.0, Some("Plate"), false),
             ],
-            doc: "Turns the tiles of a Tile plan (or outlines, as one tile) into flat parts for a laser or a CNC router. Every tile is the material round the paint; the paint is cut out. Islands of material that the paint would free are tied to the rest by bridges of the given width. The cut line runs half the kerf (laser) or half the bit (router) off the material, inside the paint, so the part comes out the size of the plan; paint narrower than the bit is lost, and each part reports how much. Connectors are not part of the drawing. Parts are placed on sheets of the given size in the plan's reading order, a shelf at a time without rotating (a sheet size of 0 keeps the plan's rows on one sheet). Inner cuts (holes) go on the layer CUT_1_INNER and outer cuts on CUT_2_OUTER, so a machine can cut the insides first. The preview draws only the ticked parts; download each part or sheet as SVG or DXF.",
+            doc: "Turns the tiles of a Tile plan (or outlines, as one tile) into flat parts for a laser or a CNC router. Every tile is the material round the paint; the paint is cut out. Islands of material are tied with flat bridges, independently of the 3D Bridges node. By default paths are offset by half the kerf or bit diameter; turn compensation off to export nominal material boundaries and apply compensation in CAM instead, never both. Tool size estimates inaccessible paint in either mode. For nominal paths, allow room for the tool outside the contours when packing sheets. Connectors are not part of the drawing. Parts are placed on sheets in the plan's reading order without rotating (a sheet size of 0 keeps the plan's rows). Inner cuts go on CUT_1_INNER and outer cuts on CUT_2_OUTER. Assign operations and verify paths in CAM. Download each part or sheet as SVG or DXF.",
             run: run_cut_sheet,
         },
         NodeDef {
