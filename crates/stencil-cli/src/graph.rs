@@ -345,6 +345,10 @@ mod tests {
                 json!("aligned"),
             ),
             (
+                vec!["--bridge-spacing", "almost greedy"],
+                json!("almost greedy"),
+            ),
+            (
                 vec!["--bridge-spacing", "closest", "--bridge-min-angle", "60"],
                 json!("closest"),
             ),

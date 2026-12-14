@@ -26,37 +26,46 @@ const remember = (name: string) => {
 }
 
 // where the project was last saved, so the next save overwrites that file (browsers that allow it)
-let handle: any = null
+let handle: FileSystemFileHandle | null = null
 export const forgetFile = () => { handle = null }
-const canPick = () => 'showSaveFilePicker' in window && !navigator.webdriver
 
 /** Saves the project file. With the File System Access API it overwrites the file it was last saved to; elsewhere it downloads. */
 export async function saveProject(asNew = false) {
   logAction(`Save project${asNew ? ' as new file' : ''}: started`)
   const s = useStudio.getState()
-  const p = await api.exportProject({ nodes: s.nodes, edges: s.edges })
-  const blob = new Blob([JSON.stringify(p)], { type: 'application/json' })
   let name = safeName(s.pname)
   let where = `${name}.stencil.json`
-  if (canPick()) {
+  const pickerWindow = window as Window & {
+    showSaveFilePicker?: (options: {
+      suggestedName: string
+      types: { description: string; accept: Record<string, string[]> }[]
+    }) => Promise<FileSystemFileHandle>
+  }
+  let selected = handle
+  const pickNew = !selected || asNew
+  if (pickerWindow.showSaveFilePicker && pickNew) {
     try {
-      if (!handle || asNew) {
-        handle = await (window as any).showSaveFilePicker({
-          suggestedName: where,
-          types: [{ description: 'Stencil project', accept: { 'application/json': ['.json'] } }],
-        })
-        name = handle.name.replace(/\.stencil\.json$|\.json$/, '')
-        s.setPname(name)
-      }
-      const w = await handle.createWritable()
-      await w.write(blob)
-      await w.close()
-      where = handle.name
+      // Open before exporting: the picker requires the click's transient user activation.
+      selected = await pickerWindow.showSaveFilePicker({
+        suggestedName: where,
+        types: [{ description: 'Stencil project', accept: { 'application/json': ['.json'] } }],
+      })
     } catch (e) {
       if ((e as DOMException)?.name === 'AbortError') { logAction('Save project: cancelled'); return }
-      logAction(`Save to selected file failed: ${e instanceof Error ? e.message : String(e)}; offering a browser download instead`, '', 'error')
-      handle = null
-      downloadBlob(blob, where)
+      throw e
+    }
+  }
+  const p = await api.exportProject({ nodes: s.nodes, edges: s.edges })
+  const blob = new Blob([JSON.stringify(p)], { type: 'application/json' })
+  if (pickerWindow.showSaveFilePicker && selected) {
+    const w = await selected.createWritable()
+    await w.write(blob)
+    await w.close()
+    handle = selected
+    where = selected.name
+    if (pickNew) {
+      name = where.replace(/\.stencil\.json$|\.json$/, '')
+      s.setPname(name)
     }
   } else downloadBlob(blob, where)
   remember(name)

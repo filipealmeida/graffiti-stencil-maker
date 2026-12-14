@@ -4,14 +4,14 @@ use std::{
     collections::{BTreeSet, BinaryHeap},
 };
 
-struct Gap {
-    ends: [usize; 2],
-    axis: [[f64; 2]; 2],
-    cost: f64,
+pub(super) struct Gap {
+    pub(super) ends: [usize; 2],
+    pub(super) axis: [[f64; 2]; 2],
+    pub(super) cost: f64,
 }
 
 impl Gap {
-    fn link(&self, planner: &Planner<'_>) -> Link {
+    pub(super) fn link(&self, planner: &Planner<'_>) -> Link {
         let [a, b] = self.axis;
         let mut path = Vec::new();
         walk(a, b, planner.w, planner.h, |i, _| {
@@ -28,12 +28,18 @@ impl Gap {
     }
 }
 
-struct Alignment {
-    gaps: Vec<Gap>,
+pub(super) struct Alignment {
+    pub(super) gaps: Vec<Gap>,
 }
 
 // Visit grid cells along the exact axis, retaining a point inside each cell for meshing.
-fn walk(a: [f64; 2], b: [f64; 2], w: usize, h: usize, mut visit: impl FnMut(usize, [f64; 2])) {
+pub(super) fn walk(
+    a: [f64; 2],
+    b: [f64; 2],
+    w: usize,
+    h: usize,
+    mut visit: impl FnMut(usize, [f64; 2]),
+) {
     let d = [b[0] - a[0], b[1] - a[1]];
     let mut at = [(a[0] + 0.5).floor() as i64, (a[1] + 0.5).floor() as i64];
     let end = [(b[0] + 0.5).floor() as i64, (b[1] + 0.5).floor() as i64];
@@ -72,7 +78,7 @@ fn walk(a: [f64; 2], b: [f64; 2], w: usize, h: usize, mut visit: impl FnMut(usiz
     }
 }
 
-fn clipped_axis(w: usize, h: usize, d: [f64; 2], offset: f64) -> Option<[[f64; 2]; 2]> {
+pub(super) fn clipped_axis(w: usize, h: usize, d: [f64; 2], offset: f64) -> Option<[[f64; 2]; 2]> {
     let anchor = [-d[1] * offset, d[0] * offset];
     let mut low = f64::NEG_INFINITY;
     let mut high = f64::INFINITY;
@@ -99,18 +105,6 @@ fn candidates(
     max_length: f64,
     landing: &[u32],
 ) -> Vec<Alignment> {
-    let reach = |l: usize| {
-        if l == planner.plan.frame as usize {
-            f64::INFINITY
-        } else {
-            let shortest = if shortest[l].is_finite() {
-                shortest[l]
-            } else {
-                planner.radius as f64
-            };
-            max_length * shortest.max(planner.radius as f64) + 4.0 * planner.radius as f64
-        }
-    };
     let mut alignments = Vec::new();
     for n in 0..36 {
         let theta = n as f64 * std::f64::consts::PI / 36.0;
@@ -134,61 +128,144 @@ fn candidates(
             offsets.insert((project(centre) * 2.0).round() as i64);
         }
         for offset in offsets {
-            let Some([a, b]) = clipped_axis(planner.w, planner.h, d, offset as f64 * 0.5) else {
+            let Some(axis) = clipped_axis(planner.w, planner.h, d, offset as f64 * 0.5) else {
                 continue;
             };
-            let mut gaps = Vec::new();
-            let mut previous: Option<(usize, [f64; 2])> = None;
-            let mut empty = false;
-            walk(a, b, planner.w, planner.h, |i, point| {
-                let l = planner.label[i] as usize;
-                if l == 0 {
-                    empty = true;
-                    return;
-                }
-                if let Some((from, start)) = previous {
-                    let source = planner.label[from] as usize;
-                    let length = (point[0] - start[0]).hypot(point[1] - start[1]);
-                    let limit = if source == planner.plan.frame as usize {
-                        reach(l)
-                    } else if l == planner.plan.frame as usize {
-                        reach(source)
-                    } else {
-                        reach(source).max(reach(l))
-                    };
-                    if empty && source != l && length <= limit {
-                        gaps.push(Gap {
-                            ends: [source, l],
-                            axis: [start, point],
-                            cost: length
-                                + landing.get(from).copied().unwrap_or(0) as f64
-                                + landing.get(i).copied().unwrap_or(0) as f64,
-                        });
-                    }
-                }
-                previous = Some((i, point));
-                empty = false;
-            });
-            if !gaps.is_empty() {
-                alignments.push(Alignment { gaps });
+            let alignment = along_axis(planner, shortest, max_length, landing, axis);
+            if !alignment.gaps.is_empty() {
+                alignments.push(alignment);
             }
         }
     }
     alignments
 }
 
-fn root(groups: &[usize], mut i: usize) -> usize {
+pub(super) fn along_axis(
+    planner: &Planner<'_>,
+    shortest: &[f64],
+    max_length: f64,
+    landing: &[u32],
+    [a, b]: [[f64; 2]; 2],
+) -> Alignment {
+    let reach = |l: usize| {
+        if l == planner.plan.frame as usize {
+            f64::INFINITY
+        } else {
+            let shortest = if shortest[l].is_finite() {
+                shortest[l]
+            } else {
+                planner.radius as f64
+            };
+            max_length * shortest.max(planner.radius as f64) + 4.0 * planner.radius as f64
+        }
+    };
+    let mut gaps = Vec::new();
+    let mut previous: Option<(usize, [f64; 2])> = None;
+    let mut empty = false;
+    walk(a, b, planner.w, planner.h, |i, point| {
+        let l = planner.label[i] as usize;
+        if l == 0 {
+            empty = true;
+            return;
+        }
+        if let Some((from, start)) = previous {
+            let source = planner.label[from] as usize;
+            let length = (point[0] - start[0]).hypot(point[1] - start[1]);
+            let limit = if source == planner.plan.frame as usize {
+                reach(l)
+            } else if l == planner.plan.frame as usize {
+                reach(source)
+            } else {
+                reach(source).max(reach(l))
+            };
+            if empty && source != l && length <= limit {
+                gaps.push(Gap {
+                    ends: [source, l],
+                    axis: [start, point],
+                    cost: length
+                        + landing.get(from).copied().unwrap_or(0) as f64
+                        + landing.get(i).copied().unwrap_or(0) as f64,
+                });
+            }
+        }
+        previous = Some((i, point));
+        empty = false;
+    });
+    Alignment { gaps }
+}
+
+pub(super) fn root(groups: &[usize], mut i: usize) -> usize {
     while groups[i] != i {
         i = groups[i];
     }
     i
 }
 
+#[derive(Debug, PartialEq)]
 struct Score {
     connected: usize,
     reinforced: usize,
     cost: f64,
     gaps: Vec<usize>,
+}
+
+struct OneRoute {
+    groups: Vec<usize>,
+    unsupported: Vec<bool>,
+    eligible: Vec<bool>,
+    frame: usize,
+}
+
+impl OneRoute {
+    fn new(planner: &Planner<'_>, shortest: &[f64]) -> Self {
+        Self {
+            groups: (0..planner.groups.len())
+                .map(|i| planner.group(i))
+                .collect(),
+            unsupported: (0..planner.groups.len())
+                .map(|i| !planner.supported(i))
+                .collect(),
+            eligible: (0..planner.groups.len())
+                .map(|i| {
+                    i > 0
+                        && i != planner.plan.frame as usize
+                        && shortest.get(i).is_some_and(|s| s.is_finite())
+                        && !planner.supported(i)
+                })
+                .collect(),
+            frame: planner.plan.frame as usize,
+        }
+    }
+
+    fn score(&self, alignment: &Alignment) -> Score {
+        let mut groups = self.groups.clone();
+        for gap in &alignment.gaps {
+            let a = root(&groups, gap.ends[0]);
+            let b = root(&groups, gap.ends[1]);
+            groups[b] = a;
+        }
+        let frame = root(&groups, self.frame);
+        let gaps: Vec<_> = alignment
+            .gaps
+            .iter()
+            .enumerate()
+            .filter(|(_, gap)| root(&groups, gap.ends[0]) == frame)
+            .filter(|(_, gap)| self.unsupported[gap.ends[0]] || self.unsupported[gap.ends[1]])
+            .map(|(i, _)| i)
+            .collect();
+        let connected = (1..groups.len())
+            .filter(|&i| self.unsupported[i] && root(&groups, i) == frame)
+            .count();
+        let reinforced = (1..groups.len())
+            .filter(|&i| self.eligible[i] && root(&groups, i) == frame)
+            .count();
+        Score {
+            connected,
+            reinforced,
+            cost: gaps.iter().map(|&i| alignment.gaps[i].cost).sum(),
+            gaps,
+        }
+    }
 }
 
 struct Ranked {
@@ -279,24 +356,52 @@ pub(super) fn plan(
     landing: &[u32],
     requested: usize,
 ) {
-    let mut alignments = candidates(planner, shortest, max_length, landing);
+    let alignments = candidates(planner, shortest, max_length, landing);
+    select(planner, g, original, rise, shortest, requested, alignments);
+}
+
+pub(super) fn select(
+    planner: &mut Planner<'_>,
+    g: &mut Grid,
+    original: &[bool],
+    rise: &mut [f32],
+    shortest: &[f64],
+    requested: usize,
+    mut alignments: Vec<Alignment>,
+) {
+    let initial_missing = (1..shortest.len())
+        .filter(|&i| !planner.supported(i))
+        .count()
+        .max(1);
+    crate::progress::step("selecting straight bridge lines", 0.0);
+    let mut selected_lines = 0;
     loop {
-        let cuts: Vec<_> = (1..planner.groups.len())
+        let one = (requested == 1).then(|| OneRoute::new(planner, shortest));
+        let cuts: Vec<_> = (1..shortest.len())
+            .filter(|_| requested > 1)
             .filter(|&i| i != planner.plan.frame as usize && shortest[i].is_finite())
             .filter_map(|i| {
                 let (routes, cut) = planner.routes(i, requested);
                 (routes < requested).then_some((requested - routes, cut))
             })
             .collect();
-        if cuts.is_empty() {
+        if one.as_ref().map_or(cuts.is_empty(), |context| {
+            !context.eligible.iter().any(|&v| v)
+        }) {
             break;
         }
+        let evaluate = |alignment: &Alignment| {
+            one.as_ref().map_or_else(
+                || score(planner, alignment, &cuts),
+                |context| context.score(alignment),
+            )
+        };
         let mut ranked: BinaryHeap<_> = alignments
             .iter()
             .enumerate()
             .map(|(index, alignment)| Ranked {
                 index,
-                score: score(planner, alignment, &cuts),
+                score: evaluate(alignment),
             })
             .filter(|r| {
                 !r.score.gaps.is_empty() && (r.score.connected > 0 || r.score.reinforced > 0)
@@ -327,7 +432,7 @@ pub(super) fn plan(
             for i in invalid.into_iter().rev() {
                 alignment.gaps.remove(i);
             }
-            let updated = score(planner, alignment, &cuts);
+            let updated = evaluate(alignment);
             if !updated.gaps.is_empty() && (updated.connected > 0 || updated.reinforced > 0) {
                 ranked.push(Ranked {
                     index,
@@ -347,7 +452,16 @@ pub(super) fn plan(
             directions.truncate((old + 1).min(directions.len()));
         }
         alignments.remove(index);
+        selected_lines += 1;
+        let missing = (1..shortest.len())
+            .filter(|&i| !planner.supported(i))
+            .count();
+        crate::progress::step(
+            &format!("selected {selected_lines} lines; {missing} islands disconnected"),
+            1.0 - missing as f64 / initial_missing as f64,
+        );
     }
+    crate::progress::step("straight-line search complete", 1.0);
 }
 
 #[cfg(test)]
@@ -357,6 +471,64 @@ mod tests {
         islands::{bridge_labelled, label_islands, BridgePlan},
         tile_bridge::BridgeSpacing,
     };
+
+    #[test]
+    fn one_route_scores_match_min_cut_scores_for_connected_and_loose_groups() {
+        let planner = Planner {
+            w: 1,
+            h: 1,
+            label: &[],
+            radius: 2,
+            contact: 0,
+            avoid: None,
+            blocked: Vec::new(),
+            edge: None,
+            attachments: vec![vec![]; 7],
+            groups: vec![0, 1, 1, 3, 3, 5, 6],
+            centres: vec![[0.0; 2]; 7],
+            links: vec![[1, 2], [3, 4]],
+            plan: BridgePlan {
+                frame: 1,
+                directions: vec![vec![]; 7],
+                ..Default::default()
+            },
+            min_angle: 25.0,
+            aligned: true,
+            footprints: Vec::new(),
+            record_footprints: false,
+        };
+        let shortest = [f64::INFINITY, 0.0, 1.0, 2.0, 2.0, 3.0, f64::INFINITY];
+        let cuts: Vec<_> = (1..shortest.len())
+            .filter(|&i| i != 1 && shortest[i].is_finite())
+            .filter_map(|i| {
+                let (routes, cut) = planner.routes(i, 1);
+                (routes == 0).then_some((1, cut))
+            })
+            .collect();
+        let context = OneRoute::new(&planner, &shortest);
+        for ends in [
+            vec![[2, 3], [4, 5]],
+            vec![[3, 5]],
+            vec![[1, 6], [1, 5]],
+            vec![[1, 2], [3, 4], [2, 5]],
+        ] {
+            let alignment = Alignment {
+                gaps: ends
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, ends)| Gap {
+                        ends,
+                        axis: [[0.0, 0.0], [1.0, 0.0]],
+                        cost: i as f64 + 1.0,
+                    })
+                    .collect(),
+            };
+            assert_eq!(
+                context.score(&alignment),
+                score(&planner, &alignment, &cuts)
+            );
+        }
+    }
 
     fn run(
         label: &[u32],

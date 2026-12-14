@@ -89,6 +89,7 @@ test('tolerance welding fixes a crack and unsafe hole filling logs a visible fai
 })
 
 test('malformed uploads, repeated failures, edits, undo and downloads log results', async ({ page }) => {
+  await page.addInitScript(() => { Reflect.deleteProperty(window, 'showSaveFilePicker') })
   await open(page, stl())
   await done(page)
   await expect(page.locator('.console')).toContainText('Opened defective.stl')
@@ -112,6 +113,7 @@ test('malformed uploads, repeated failures, edits, undo and downloads log result
 })
 
 test('saved projects preserve defective sources and repaired working copies in a fresh browser', async ({ page, browser }) => {
+  await page.addInitScript(() => { Reflect.deleteProperty(window, 'showSaveFilePicker') })
   await open(page, stl([...faces, [0, 0, 1]]))
   for (const triangles of ['13', '12']) {
     const [download] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')])

@@ -236,6 +236,7 @@
 }
 .console-bar {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: center;
   padding: 3px 10px;
@@ -246,6 +247,14 @@
 }
 .console-bar .mut {
   margin-right: auto;
+}
+.console-filters {
+  display: flex;
+  gap: 4px;
+}
+.console-filters button[aria-pressed="true"] {
+  border-color: var(--acc);
+  color: var(--acc);
 }
 .console-lines {
   flex: 1;

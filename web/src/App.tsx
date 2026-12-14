@@ -646,7 +646,6 @@ function Canvas() {
               if (!state.isValid) logAction('Connection not applied: no compatible input selected', state.fromNode?.id ?? '');
               useStudio.setState({ dragFrom: null });
             }}
-            onMoveEnd={(_, viewport) => logAction(`Canvas view: zoom ${viewport.zoom.toFixed(2)}, position ${viewport.x.toFixed(0)}, ${viewport.y.toFixed(0)}`)}
             isValidConnection={isValid}
             onNodeClick={(_, n) => s.select(n.id)}
             onPaneClick={() => s.select(null)}

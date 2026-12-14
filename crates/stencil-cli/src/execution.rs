@@ -9,7 +9,15 @@ pub(crate) fn run(a: &Args, engine: &mut Engine, graph: &mut Json, t: Instant) -
     }
     graph::apply_sets(graph, &a.set);
     fonts::prepare(engine, graph, &a.font, &a.font_dir);
+    stencil_core::progress::set_hook(Some(std::rc::Rc::new(move |label, fraction| {
+        eprintln!(
+            "progress {:3.0}% ({:.1}s): {label}",
+            fraction * 100.0,
+            t.elapsed().as_secs_f64()
+        );
+    })));
     let result = engine.run(graph, None, &|| t.elapsed().as_secs_f64() * 1000.0);
+    stencil_core::progress::set_hook(None);
     for l in result["log"].as_array().into_iter().flatten() {
         if l["level"] == "error" {
             eprintln!(

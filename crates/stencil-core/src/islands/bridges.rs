@@ -2,6 +2,7 @@ use super::{carve, Grid};
 use crate::tile_bridge::BridgeSpacing;
 
 mod aligned;
+mod almost_greedy;
 
 /// Unit-capacity undirected max flow counts bridge-disjoint routes, not just local attachments.
 /// The residual source side identifies a bottleneck when fewer than requested routes exist.
@@ -114,6 +115,8 @@ struct Planner<'a> {
     plan: BridgePlan,
     min_angle: f64,
     aligned: bool,
+    footprints: Vec<Vec<usize>>,
+    record_footprints: bool,
 }
 
 impl Planner<'_> {
@@ -141,8 +144,15 @@ impl Planner<'_> {
     }
 
     fn parallel(&self, link: &Link) -> f64 {
+        self.parallel_to_bridge(link, false)
+    }
+
+    fn parallel_to_bridge(&self, link: &Link, junction: bool) -> f64 {
         let mut parallel: f64 = -1.0;
         for end in 0..2 {
+            if junction && end == 1 {
+                continue;
+            }
             let l = link.ends[end] as usize;
             if l == self.plan.frame as usize {
                 continue;
@@ -157,14 +167,24 @@ impl Planner<'_> {
     }
 
     fn valid(&self, link: &Link) -> bool {
+        self.valid_to_bridge(link, None)
+    }
+
+    fn valid_to_bridge(&self, link: &Link, target: Option<&[bool]>) -> bool {
         if link.holes().is_empty() || link.ends[0] == link.ends[1] {
             return false;
         }
-        if self.min_angle > 0.0 && self.parallel(link) > self.min_angle.to_radians().cos() + 1e-9 {
+        if self.min_angle > 0.0
+            && self.parallel_to_bridge(link, target.is_some())
+                > self.min_angle.to_radians().cos() + 1e-9
+        {
             return false;
         }
         let spacing = (self.radius + 1) as f64;
         for end in 0..2 {
+            if target.is_some() && end == 1 {
+                continue;
+            }
             let l = link.ends[end] as usize;
             let at = link.attachment(end);
             if self.attachments[l].iter().any(|&p| {
@@ -210,7 +230,17 @@ impl Planner<'_> {
                         continue;
                     }
                     let i = cy as usize * self.w + cx as usize;
-                    if self.label[i] == 0 && (self.blocked[i] || self.avoid.is_some_and(|a| a[i])) {
+                    let near_junction = target.is_some_and(|mask| {
+                        let at = link.attachment(1);
+                        mask[i]
+                            && (cx - (at % self.w) as i64)
+                                .abs()
+                                .max((cy - (at / self.w) as i64).abs())
+                                <= self.radius.max(self.contact)
+                    });
+                    if self.label[i] == 0
+                        && ((self.blocked[i] && !near_junction) || self.avoid.is_some_and(|a| a[i]))
+                    {
                         return false;
                     }
                     if self.label[i] != 0 && !link.ends.contains(&self.label[i]) {
@@ -234,6 +264,9 @@ impl Planner<'_> {
         );
         if added.is_empty() {
             return;
+        }
+        if self.record_footprints {
+            self.footprints.push(added.clone());
         }
         // One empty cell between footprints keeps the attachments physically distinct.
         for &i in &added {
@@ -352,6 +385,15 @@ impl Planner<'_> {
     }
 
     fn routes(&self, source: usize, requested: usize) -> (usize, Vec<bool>) {
+        if requested == 1 {
+            let group = self.group(source);
+            return (
+                usize::from(self.supported(source)),
+                (0..self.groups.len())
+                    .map(|i| self.group(i) == group)
+                    .collect(),
+            );
+        }
         independent_routes(
             self.groups.len(),
             &self.links,
@@ -431,7 +473,12 @@ pub(super) fn plan(
             ..Default::default()
         },
         min_angle,
-        aligned: spacing == BridgeSpacing::Aligned,
+        aligned: matches!(
+            spacing,
+            BridgeSpacing::Aligned | BridgeSpacing::AlmostGreedy
+        ),
+        footprints: Vec::new(),
+        record_footprints: spacing == BridgeSpacing::AlmostGreedy,
     };
     let mut boundaries = vec![Vec::new(); n];
     let mut areas = vec![0usize; n];
@@ -478,7 +525,10 @@ pub(super) fn plan(
             }
         }
     }
-    if spacing == BridgeSpacing::Aligned {
+    if matches!(
+        spacing,
+        BridgeSpacing::Aligned | BridgeSpacing::AlmostGreedy
+    ) {
         shortest = toward_frame;
     }
     let reach = |i: usize| {
@@ -487,34 +537,57 @@ pub(super) fn plan(
         } else {
             radius as f64
         };
-        let factor = if spread || spacing == BridgeSpacing::Aligned {
+        let factor = if spread
+            || matches!(
+                spacing,
+                BridgeSpacing::Aligned | BridgeSpacing::AlmostGreedy
+            ) {
             max_length
         } else {
             4.0
         };
         factor * shortest.max(radius as f64) + 4.0 * radius as f64
     };
-    if spacing == BridgeSpacing::Aligned {
-        aligned::plan(
-            &mut planner,
-            g,
-            original,
-            rise,
-            &shortest,
-            max_length,
-            landing,
-            per_island,
-        );
+    if matches!(
+        spacing,
+        BridgeSpacing::Aligned | BridgeSpacing::AlmostGreedy
+    ) {
+        if spacing == BridgeSpacing::AlmostGreedy {
+            almost_greedy::plan(
+                &mut planner,
+                g,
+                original,
+                rise,
+                &shortest,
+                max_length,
+                landing,
+                per_island,
+                &boundaries,
+            );
+        } else {
+            aligned::plan(
+                &mut planner,
+                g,
+                original,
+                rise,
+                &shortest,
+                max_length,
+                landing,
+                per_island,
+            );
+        }
         // A gap the alignments left blocked must not leave an island loose: connect it off-axis instead.
-        connect(
-            &mut planner,
-            g,
-            original,
-            rise,
-            &boundaries,
-            &reach,
-            landing,
-        );
+        if spacing == BridgeSpacing::Aligned {
+            connect(
+                &mut planner,
+                g,
+                original,
+                rise,
+                &boundaries,
+                &reach,
+                landing,
+            );
+        }
         planner.plan.routes = (0..n)
             .map(|i| {
                 if i == frame as usize || boundaries[i].is_empty() {

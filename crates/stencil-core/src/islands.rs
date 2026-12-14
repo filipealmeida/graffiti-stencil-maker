@@ -317,9 +317,19 @@ pub(crate) fn bridge_labelled(
             dq.push(std::cmp::Reverse((0u32, i)));
         }
     }
+    let shortest_phase = crate::progress::scope("shortest paths", 0.0, 0.15);
+    let mut visited = 0;
+    let interval = (w * h / 20).max(1);
     while let Some(std::cmp::Reverse((c, i))) = dq.pop() {
         if c > cost[i] {
             continue;
+        }
+        visited += 1;
+        if visited % interval == 0 {
+            crate::progress::step(
+                "finding routes to the main piece",
+                visited as f64 / (w * h) as f64,
+            );
         }
         let (x, y) = ((i % w) as i64, (i / w) as i64);
         for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
@@ -348,6 +358,8 @@ pub(crate) fn bridge_labelled(
             }
         }
     }
+    crate::progress::step("routes found", 1.0);
+    drop(shortest_phase);
     let mut best: HashMap<u32, usize> = HashMap::new();
     for i in 0..w * h {
         if g.m[i] && label[i] != frame && cost[i] != u32::MAX {
@@ -370,6 +382,7 @@ pub(crate) fn bridge_labelled(
         }
         primary.push(path);
     }
+    let _phase = crate::progress::scope("bridge selection", 0.15, 1.0);
     bridges::plan(
         g, &original, label, frame, radius, rise, &primary, per_island, min_angle, max_length,
         avoid, edge, contact, &landing, spacing,

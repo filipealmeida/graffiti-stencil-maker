@@ -100,7 +100,7 @@ fn build_line(line: &[Point], cell: f64, bp: &BridgeParams) -> Result<Mesh, Stri
     let total: f64 = line.windows(2).map(|p| distance(p[0], p[1])).sum();
     let span_width = bp.bridge_mm.max(cell);
     let end_width = if bp.min_contact_mm > 0.0 {
-        ((bp.min_contact_mm / cell).ceil() + 4.0) * cell
+        bp.contact_cells(cell) as f64 * cell
     } else {
         span_width
     };

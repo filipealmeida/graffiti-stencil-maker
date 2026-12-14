@@ -21,15 +21,6 @@ interface Props { src: string; under?: string; kind: 'image' | 'mask'; layout?: 
 /** Zoomable, pannable raster view. A mask can be laid over the image it was derived from. */
 export default function ImageView({ src, under, kind, layout, layers }: Props) {
   const [view, setView] = useState({ k: 1, x: 0, y: 0 })
-  const loggedView = useRef(view)
-  useEffect(() => {
-    if (loggedView.current === view) return
-    const timer = setTimeout(() => {
-      loggedView.current = view
-      logAction(`2D view: zoom ${view.k.toFixed(2)}, position ${view.x.toFixed(0)}, ${view.y.toFixed(0)}`, useStudio.getState().bench ?? '')
-    }, 250)
-    return () => clearTimeout(timer)
-  }, [view])
   const { overlay, opacity, snap, set: setPrefs } = usePrefs()
   const drag = useRef<{ x: number; y: number } | null>(null)
   const host = useRef<HTMLDivElement>(null)

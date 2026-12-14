@@ -3,7 +3,8 @@
 use super::types::Outputs;
 use super::*;
 use crate::mesh::Mesh;
-use crate::tile_bridge::{bridge_pieces, join_mm, BridgeParams, BridgeSpacing, Pieces};
+use crate::progress;
+use crate::tile_bridge::{bridge_pieces, cell_mm, join_mm, BridgeParams, BridgeSpacing, Pieces};
 
 mod contact;
 
@@ -72,6 +73,7 @@ fn bridge_piece(
     sides: Option<&Sides>,
     bp: &BridgeParams,
 ) -> Result<Bridged, String> {
+    progress::step("finding islands", 0.01);
     let top = bp.plate_top;
     let plane = if bp.flip { 0.0 } else { top };
     let pieces = Pieces::new(&m, plane, bp.flip, join_mm(bp));
@@ -85,7 +87,9 @@ fn bridge_piece(
                 .collect();
     }
     let before = pieces.count();
+    progress::step(&format!("found {} pieces", before), 0.05);
     if before < 2 {
+        progress::step("no bridges needed", 1.0);
         return Ok(Bridged {
             mesh: m,
             before,
@@ -95,6 +99,8 @@ fn bridge_piece(
         });
     }
     let (ml, mh) = m.bounds();
+    let cell = cell_mm(bp.bridge_mm, [mh[0] - ml[0], mh[1] - ml[1]]);
+    progress::step("preparing tile edges and connector clearance", 0.06);
     let avoid: Vec<([f64; 3], [f64; 3])> = pockets
         .iter()
         .map(|c| {
@@ -130,20 +136,48 @@ fn bridge_piece(
     let original = m.clone();
     let mut added = Mesh::default();
     let outline = sides.map_or([fl, fh], |sd| sd.rect(plane, 0.0));
-    if let Some(b) = bridge_pieces(&original, &pieces, &avoid, outline, bp)? {
+    let initial = {
+        let _phase = progress::scope("initial bridges", 0.1, 0.5);
+        bridge_pieces(&original, &pieces, &avoid, outline, bp)?
+    };
+    if let Some(b) = initial {
+        progress::step("clipping bridges", 0.51);
         let mut b = b.intersect(&clip)?;
         if bp.min_contact_mm > 0.0 {
+            progress::step("checking contact strength", 0.53);
             let mut quality = contact::measure(&original, &b, bp.layer_height);
-            for factor in [1.5, 2.0] {
+            let mut attempted = vec![bp.contact_cells(cell)];
+            let mut best_deficit = None;
+            for (attempt, factor) in [1.5, 2.0].into_iter().enumerate() {
                 if quality.weak(bp.min_contact_mm) == 0 && !quality.widths.is_empty() {
                     break;
                 }
                 let mut wider = *bp;
                 wider.min_contact_mm *= factor;
-                let Some(candidate) = bridge_pieces(&original, &pieces, &avoid, outline, &wider)?
-                else {
+                let width = wider.contact_cells(cell);
+                if attempted.contains(&width) {
+                    progress::step(
+                        "skipping duplicate contact width",
+                        0.65 + attempt as f64 * 0.1,
+                    );
+                    continue;
+                }
+                attempted.push(width);
+                let candidate = {
+                    let _phase = progress::scope(
+                        &format!("contact retry {}", attempt + 1),
+                        0.55 + attempt as f64 * 0.1,
+                        0.65 + attempt as f64 * 0.1,
+                    );
+                    bridge_pieces(&original, &pieces, &avoid, outline, &wider)?
+                };
+                let Some(candidate) = candidate else {
                     break;
                 };
+                progress::step(
+                    "verifying wider bridge contacts",
+                    0.65 + attempt as f64 * 0.1,
+                );
                 let candidate = candidate.intersect(&clip)?;
                 let candidate_quality = contact::measure(&original, &candidate, bp.layer_height);
                 let deficit = |mesh: &Mesh| {
@@ -153,32 +187,44 @@ fn bridge_piece(
                         .map(|&(_, count)| bp.per_island.saturating_sub(count))
                         .sum::<usize>()
                 };
-                if candidate_quality.minimum().unwrap_or(0.0) > quality.minimum().unwrap_or(0.0)
-                    && deficit(&candidate) <= deficit(&b)
-                {
-                    b = candidate;
-                    quality = candidate_quality;
+                if candidate_quality.minimum().unwrap_or(0.0) > quality.minimum().unwrap_or(0.0) {
+                    let candidate_deficit = deficit(&candidate);
+                    let current_deficit = *best_deficit.get_or_insert_with(|| deficit(&b));
+                    if candidate_deficit <= current_deficit {
+                        b = candidate;
+                        quality = candidate_quality;
+                        best_deficit = Some(candidate_deficit);
+                    }
                 }
             }
         }
+        progress::step("joining bridges to the tile", 0.8);
         m = m.union(&b)?;
         added = b;
     }
     // the STL stores f32: round now so what is checked is what is written
     m.quantize_f32();
+    progress::step("checking remaining islands", 0.86);
     let after = Pieces::new(&m, plane, bp.flip, join_mm(bp)).count();
+    progress::step("checking watertightness", 0.92);
     if !m.is_watertight() {
         return Err("verification failed: not watertight after bridging".into());
     }
     added.quantize_f32();
+    progress::step("verifying final contacts", 0.94);
     let mut contacts = if bp.min_contact_mm > 0.0 {
         contact::measure(&original, &added, bp.layer_height)
     } else {
         contact::Contacts::default()
     };
+    progress::step("verifying independent routes", 0.98);
     let attachments = contact::attachments(&original, &added, plane, bp.layer_height, bp.flip);
     contacts.counts = attachments.counts;
     contacts.routes = attachments.routes;
+    progress::step(
+        &format!("complete; {} islands remain", after.saturating_sub(1)),
+        1.0,
+    );
     Ok(Bridged {
         mesh: m,
         before,
@@ -201,6 +247,7 @@ fn bridge_params(p: &P, top: f64, layer: f64, thickness: f64, flip: bool) -> Bri
         flip,
         min_angle_deg: p.f("bridge_min_angle_deg"),
         spacing: match p.s("bridge_spacing") {
+            "almost greedy" => BridgeSpacing::AlmostGreedy,
             "aligned" => BridgeSpacing::Aligned,
             "spread" => BridgeSpacing::Spread,
             _ => BridgeSpacing::Closest,
@@ -224,7 +271,10 @@ fn contact_report(contacts: &contact::Contacts, target: f64, requested: usize) -
 }
 
 fn count_warning(contacts: &contact::Contacts, bp: &BridgeParams) -> Vec<String> {
-    let angle = if bp.spacing == BridgeSpacing::Aligned {
+    let angle = if matches!(
+        bp.spacing,
+        BridgeSpacing::Aligned | BridgeSpacing::AlmostGreedy
+    ) {
         "line-axis"
     } else {
         "attachment-position"
@@ -281,6 +331,7 @@ pub(super) fn run_bridges(
 }
 
 fn bridge_solid(s: &Solid, p: &P) -> Result<Outputs, String> {
+    let _tile = progress::scope("tile 1/1 stencil.stl", 0.0, 1.0);
     let st = &s.stats;
     let (top, layer) = (num(&st["plate_top_mm"]), num(&st["layer_height_mm"]));
     if top <= 0.0 || layer <= 0.0 {
@@ -407,11 +458,19 @@ fn bridge_parts(src: &Parts, p: &P) -> Result<Outputs, String> {
     let mut contact_warnings = Vec::new();
     let (mut islands_found, mut islands_bridged, mut tiles_bridged, mut left_over, mut specks) =
         (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut tile_index = 0;
     for (name, data) in &src.files {
         let Some((_, origin, sides)) = tiles.iter().find(|t| &t.0 == name) else {
             files.push((name.clone(), data.clone()));
             continue;
         };
+        let _tile = progress::scope(
+            &format!("tile {}/{} {name}", tile_index + 1, tiles.len()),
+            tile_index as f64 / tiles.len() as f64,
+            (tile_index + 1) as f64 / tiles.len() as f64,
+        );
+        tile_index += 1;
+        progress::step("reading STL", 0.0);
         let Bridged {
             mesh: m,
             before,
@@ -609,7 +668,7 @@ mod tests {
 
     #[test]
     fn every_spacing_mode_keeps_the_configured_angle() {
-        for spacing in ["closest", "spread", "aligned"] {
+        for spacing in ["closest", "spread", "aligned", "almost greedy"] {
             let p = P(serde_json::from_value(json!({
                 "bridge_spacing": spacing, "bridge_min_angle_deg": 65.0,
             }))
@@ -619,6 +678,7 @@ mod tests {
             assert_eq!(
                 bp.spacing,
                 match spacing {
+                    "almost greedy" => BridgeSpacing::AlmostGreedy,
                     "aligned" => BridgeSpacing::Aligned,
                     "spread" => BridgeSpacing::Spread,
                     _ => BridgeSpacing::Closest,
@@ -775,6 +835,81 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("stencil_r1c1.stl:"));
+    }
+
+    #[test]
+    fn weak_contacts_do_not_repeat_an_identical_effective_width() {
+        let mut m = Mesh::cuboid([0.0; 3], [30.0, 30.0, 5.0]);
+        m.append(&Mesh::cuboid([40.0, 14.6, 0.0], [40.3, 14.84, 5.0]));
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        progress::set_hook(Some(Rc::new(move |label, _| {
+            log.borrow_mut().push(label.to_string())
+        })));
+        let result = bridge_piece(
+            m,
+            [0.0; 2],
+            &[],
+            None,
+            &BridgeParams {
+                bridge_mm: 2.0,
+                min_contact_mm: 0.4,
+                raised: false,
+                plate_top: 5.0,
+                ..Default::default()
+            },
+        );
+        progress::set_hook(None);
+        let out = result.unwrap();
+        assert!(out.contacts.weak(0.4) > 0, "{:?}", out.contacts.widths);
+        let seen = seen.borrow();
+        assert!(seen.iter().any(|s| s == "contact retry 1"));
+        assert!(seen.iter().any(|s| s == "skipping duplicate contact width"));
+        assert!(!seen.iter().any(|s| s.starts_with("contact retry 2")));
+    }
+
+    #[test]
+    fn progress_identifies_each_tile_and_phase_without_moving_backwards() {
+        let mut m = Mesh::cuboid([0.0; 3], [30.0, 30.0, 5.0]);
+        m.append(&Mesh::cuboid([33.0, 10.0, 0.0], [40.0, 20.0, 5.0]));
+        let parts = Parts {
+            files: vec![
+                ("first.stl".into(), m.to_stl()),
+                ("second.stl".into(), m.to_stl()),
+            ],
+            meta: json!({"plate": {"top": 5.0, "layer": 0.2, "thickness": 5.0, "connectors": [],
+                "parts": [{"file": "first.stl", "role": "tile"}, {"file": "second.stl", "role": "tile"}]}}),
+        };
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        progress::set_hook(Some(Rc::new(move |label, fraction| {
+            log.borrow_mut().push((label.to_string(), fraction));
+        })));
+        let result = bridge_parts(
+            &parts,
+            &P(serde_json::from_value(json!({
+                "bridge_mm": 2.0, "bridge_spacing": "almost greedy", "bridges_per_island": 1,
+                "bridge_min_angle_deg": 25.0, "bridge_max_length": 4.0
+            }))
+            .unwrap()),
+        );
+        progress::set_hook(None);
+        result.unwrap();
+        let seen = seen.borrow();
+        assert!(seen.iter().any(|(s, f)| s.contains("tile 1/2 first.stl")
+            && s.contains("coarse line")
+            && *f > 0.0
+            && *f < 0.5));
+        assert!(seen.iter().any(|(s, f)| s.contains("tile 2/2 second.stl")
+            && s.contains("verifying independent routes")
+            && *f > 0.5));
+        assert!(seen.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+        assert!(
+            seen.len() < 500,
+            "progress updates flooded the console: {}",
+            seen.len()
+        );
+        assert_eq!(seen.last().unwrap().1, 1.0);
     }
 
     #[test]

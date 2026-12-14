@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 import { deflateSync } from 'node:zlib'
 import { readFileSync } from 'node:fs'
+import type { WorkerResponse } from '../src/workerProtocol'
 
 // A 160x120 PNG with a dark disc on white, enough to give the stencil real work.
 function png(): Buffer {
@@ -94,7 +95,7 @@ test('Aligned bridge spacing is the default and existing choices still run', asy
   await open(page)
   await page.locator('.react-flow__node').filter({ hasText: /^Bridges/ }).dispatchEvent('click')
   const spacing = page.locator('aside label.row').filter({ hasText: 'Bridge spacing' }).locator('select')
-  await expect(spacing.locator('option')).toHaveText(['closest', 'spread', 'aligned'])
+  await expect(spacing.locator('option')).toHaveText(['closest', 'spread', 'aligned', 'almost greedy'])
   await expect(spacing).toHaveValue('aligned')
   await spacing.selectOption('spread')
   await settled(page)
@@ -191,6 +192,42 @@ test('the console lists timed sub-steps of the stencil node', async ({ page }) =
   await expect(rows.filter({ hasText: 'build mesh' }).first()).toContainText(/\d+ ms/)
 })
 
+test('bridging reports tile phases and advancing progress in the console', async ({ page }) => {
+  await page.addInitScript(() => {
+    const seen: { message: string; progress: number }[] = []
+    Object.assign(window, { __bridgeProgress: seen })
+    const Original = window.Worker
+    window.Worker = class extends Original {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options)
+        this.addEventListener('message', (event: MessageEvent<WorkerResponse>) => {
+          const data = event.data
+          if (data.kind === 'progress' && data.step.state.state === 'running'
+            && data.step.state.message?.startsWith('tile ')) {
+            seen.push({ message: data.step.state.message, progress: data.step.state.progress ?? 0 })
+          }
+        })
+      }
+    }
+  })
+  await open(page)
+  await page.evaluate(() => {
+    (window as unknown as { __bridgeProgress: unknown[] }).__bridgeProgress.length = 0
+  })
+  await page.locator('.react-flow__node').filter({ hasText: /^Bridges/ }).dispatchEvent('click')
+  await page.locator('aside label.row').filter({ hasText: 'Bridge spacing' }).locator('select').selectOption('almost greedy')
+  await page.getByRole('button', { name: 'Show console', exact: true }).click()
+  await expect(page.locator('.console-lines')).toContainText('coarse line selection')
+  await expect(page.locator('.console-lines')).toContainText('tile 1/1 stencil.stl')
+  await expect(page.locator('.console-lines')).toContainText('verifying independent routes')
+  await settled(page)
+  const seen = await page.evaluate(() =>
+    (window as unknown as { __bridgeProgress: { message: string; progress: number }[] }).__bridgeProgress)
+  expect(seen.some((s) => s.progress > 0 && s.progress < 1)).toBe(true)
+  expect(seen.every((s, i) => i === 0 || s.progress >= seen[i - 1].progress)).toBe(true)
+  expect(seen.at(-1)?.progress).toBe(1)
+})
+
 test('new nodes avoid existing ones and no lane panels are drawn', async ({ page }) => {
   await open(page)
   for (let i = 0; i < 3; i++) {
@@ -211,6 +248,15 @@ test('3D views show dimensions and the trace node exports SVG', async ({ page })
   await open(page)
   await page.locator('.react-flow__node').filter({ hasText: 'Stencil' }).first().dispatchEvent('dblclick')
   await expect(page.locator('.v3dims')).toContainText(/\d+\.\d × \d+\.\d × \d+\.\d mm/, { timeout: 30_000 })
+  const model = page.locator('.bench canvas').first()
+  await model.hover()
+  await page.mouse.wheel(0, -100)
+  const modelBox = (await model.boundingBox())!
+  await page.mouse.down()
+  await page.mouse.move(modelBox.x + 100, modelBox.y + 100, { steps: 5 })
+  await page.mouse.up()
+  await page.getByRole('button', { name: 'Show console', exact: true }).last().click()
+  await expect(page.locator('.bench .console-lines')).not.toContainText('3D camera:')
   await page.getByRole('button', { name: /Close/ }).click()
 
   await page.getByRole('button', { name: '+ prepare' }).click()
@@ -251,6 +297,12 @@ test('the Crop & rotate node can be added and rotates the picture', async ({ pag
 
 test('the preview image zooms and pans on a bounded canvas', async ({ page }) => {
   await open(page)
+  await page.locator('.react-flow__controls-zoomin').click()
+  await page.locator('.react-flow__controls-zoomout').click()
+  await page.locator('.react-flow__controls-fitview').click()
+  await page.waitForTimeout(400)
+  await page.getByRole('button', { name: 'Show console', exact: true }).click()
+  await expect(page.locator('.console-lines')).not.toContainText(/Canvas view:|Control activated: (Zoom In|Zoom Out|Fit View)/i)
   await page.locator('.react-flow__node').filter({ hasText: 'Threshold' }).first().dispatchEvent('dblclick')
   const stage = page.locator('.imgstage')
   await expect(stage.locator('canvas')).toBeVisible()
@@ -263,6 +315,8 @@ test('the preview image zooms and pans on a bounded canvas', async ({ page }) =>
   const size = await stage.locator('canvas').evaluate((c: HTMLCanvasElement) => [c.width, c.height])
   expect(size[0]).toBeLessThan(5000)
   await expect(page.locator('.imgbar')).toContainText(/\d{3,4}%/)
+  await page.waitForTimeout(350)
+  await expect(page.locator('.bench .console-lines')).not.toContainText('2D view:')
 })
 
 test('releasing the preview image right after a move does not crash the app', async ({ page }) => {
@@ -1204,6 +1258,7 @@ test('an empty canvas offers a way in, and it goes away with the graph', async (
 })
 
 test('the Project menu saves under the project name and shows it as saved', async ({ page }) => {
+  await page.addInitScript(() => { Reflect.deleteProperty(window, 'showSaveFilePicker') })
   await open(page)
   await page.getByLabel('Project name').fill('My Wall')
   await expect(page.getByRole('img', { name: 'Unsaved changes' })).toBeVisible()
@@ -1215,10 +1270,95 @@ test('the Project menu saves under the project name and shows it as saved', asyn
 })
 
 test('Ctrl+S saves the project', async ({ page }) => {
+  await page.addInitScript(() => { Reflect.deleteProperty(window, 'showSaveFilePicker') })
   await open(page)
   const name = await page.getByLabel('Project name').inputValue()
   const [download] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')])
   expect(download.suggestedFilename()).toBe(`${name}.stencil.json`)
+})
+
+test('Save as opens the picker on every click and Save reuses the last successful destination', async ({ page }) => {
+  const events: { kind: string; name: string; active?: boolean; content?: string }[] = []
+  const downloads: string[] = []
+  page.on('download', (d) => downloads.push(d.suggestedFilename()))
+  await page.exposeFunction('recordProjectSave', (event: typeof events[number]) => { events.push(event) })
+  await page.addInitScript(() => {
+    const w = window as typeof window & {
+      recordProjectSave: (event: { kind: string; name: string; active?: boolean; content?: string }) => Promise<void>
+      savePickerMode?: 'cancel' | 'error' | 'write-error'
+    }
+    let picks = 0
+    Object.defineProperty(window, 'showSaveFilePicker', {
+      configurable: true,
+      value: async ({ suggestedName }: { suggestedName: string }) => {
+        const name = `Chosen_${++picks}.stencil.json`
+        const mode = w.savePickerMode
+        await w.recordProjectSave({ kind: 'pick', name: suggestedName, active: navigator.userActivation.isActive })
+        if (mode === 'cancel') throw new DOMException('Cancelled', 'AbortError')
+        if (mode === 'error') throw new DOMException('Picker denied', 'SecurityError')
+        return {
+          name,
+          createWritable: async () => ({
+            write: async (blob: Blob) => {
+              if (mode === 'write-error') throw new DOMException('File is read-only', 'NotAllowedError')
+              await w.recordProjectSave({ kind: 'write', name, content: await blob.text() })
+            },
+            close: async () => { await w.recordProjectSave({ kind: 'close', name }) },
+          }),
+        }
+      },
+    })
+  })
+  await open(page, null)
+  await page.getByLabel('Project name').fill('My Wall')
+  const saveAs = async () => {
+    await page.getByRole('button', { name: /Project/ }).click()
+    await page.getByRole('menuitem', { name: /^Save as/ }).click()
+  }
+  for (const number of [1, 2]) {
+    await saveAs()
+    await expect(page.getByLabel('Project name')).toHaveValue(`Chosen_${number}`)
+    await expect.poll(() => events.filter((e) => e.kind === 'close').length).toBe(number)
+  }
+  expect(events.filter((e) => e.kind === 'pick')).toEqual([
+    { kind: 'pick', name: 'My_Wall.stencil.json', active: true },
+    { kind: 'pick', name: 'Chosen_1.stencil.json', active: true },
+  ])
+  const project = JSON.parse(events.find((e) => e.kind === 'write')!.content!)
+  expect(project.version).toBe(2)
+  expect(project.graph.nodes.length).toBeGreaterThan(0)
+  expect(Object.keys(project.images)).toHaveLength(1)
+  await page.keyboard.press('Control+s')
+  await expect.poll(() => events.filter((e) => e.kind === 'close').length).toBe(3)
+  expect(events.filter((e) => e.kind === 'pick')).toHaveLength(2)
+  expect(events.filter((e) => e.kind === 'write').map((e) => e.name)).toEqual([
+    'Chosen_1.stencil.json', 'Chosen_2.stencil.json', 'Chosen_2.stencil.json',
+  ])
+
+  await page.getByLabel('Project name').fill('Unsaved edit')
+  await page.getByRole('button', { name: 'Duplicate node', exact: true }).first().dispatchEvent('click')
+  await settled(page)
+  await expect(page.getByRole('img', { name: 'Unsaved changes' })).toBeVisible()
+  for (const mode of ['cancel', 'error', 'write-error']) {
+    await page.evaluate((mode) => { Object.assign(window, { savePickerMode: mode }) }, mode)
+    await saveAs()
+    await expect.poll(() => events.filter((e) => e.kind === 'pick').length).toBe(
+      mode === 'cancel' ? 3 : mode === 'error' ? 4 : 5,
+    )
+    if (mode !== 'cancel') await expect(page.locator('.status')).toContainText(
+      mode === 'error' ? 'Picker denied' : 'File is read-only',
+    )
+    await expect(page.getByLabel('Project name')).toHaveValue('Unsaved edit')
+    await expect(page.getByRole('img', { name: 'Unsaved changes' })).toBeVisible()
+    expect(events.filter((e) => e.kind === 'close')).toHaveLength(3)
+  }
+  await page.keyboard.press('Control+s')
+  await expect.poll(() => events.filter((e) => e.kind === 'close').length).toBe(4)
+  expect(events.filter((e) => e.kind === 'write').at(-1)?.name).toBe('Chosen_2.stencil.json')
+  expect(events.filter((e) => e.kind === 'pick')).toHaveLength(5)
+  await expect(page.getByLabel('Project name')).toHaveValue('Unsaved edit')
+  await expect(page.getByRole('img', { name: 'Unsaved changes' })).toHaveCount(0)
+  expect(downloads).toEqual([])
 })
 
 test('Export everything makes one zip with the project, the models and the findings', async ({ page }) => {
@@ -1421,16 +1561,60 @@ test('menus are exclusive and dismissable, minimap hides when empty', async ({ p
 test('console starts compact, opens on errors and can be collapsed again', async ({ page }) => {
   await page.goto('/')
   const console = page.getByRole('region', { name: 'Console', exact: true })
+  const filters = console.getByRole('group', { name: 'Message levels' })
+  await expect(filters).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Show console', exact: true })).toBeVisible()
   expect((await console.boundingBox())!.height).toBeLessThan(45)
   await page.getByRole('button', { name: '+ finish' }).click()
   await page.locator('.menu button').filter({ hasText: 'Add pads & mounting holes' }).click()
   await expect(page.getByRole('log', { name: 'Engine log' })).toBeVisible()
   await expect(page.locator('.console-lines .error').first()).toBeVisible()
+  await expect(filters).toBeVisible()
+  for (const name of ['Info', 'Warnings', 'Errors']) await expect(filters.getByRole('button', { name, exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await filters.getByRole('button', { name: 'Info', exact: true }).click()
+  await expect(page.locator('.console-lines .info')).toHaveCount(0)
+  await expect(page.locator('.console-lines .error').first()).toBeVisible()
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    console.getByRole('button', { name: 'Export', exact: true }).click(),
+  ])
+  const exported = readFileSync((await download.path())!, 'utf8')
+  expect(exported).toContain('ERROR')
+  expect(exported).not.toContain('INFO')
+  await filters.getByRole('button', { name: 'Errors', exact: true }).click()
+  await expect(console).toContainText('no matching messages')
+  await filters.getByRole('button', { name: 'Errors', exact: true }).click()
   await page.getByRole('button', { name: 'Hide console', exact: true }).click()
+  await expect(filters).toHaveCount(0)
   await expect(page.getByRole('log', { name: 'Engine log' })).toBeHidden()
   await page.getByRole('button', { name: 'Show console', exact: true }).click()
   await expect(page.locator('.console-lines .error').first()).toBeVisible()
+  await expect(filters.getByRole('button', { name: 'Info', exact: true })).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('console follows new messages after its buffer fills, reopening and resizing', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Show console', exact: true }).click()
+  const log = page.getByRole('log', { name: 'Engine log' })
+  const emit = async (count: number) => page.getByLabel('Project name', { exact: true }).evaluate((input, count) => {
+    for (let i = 0; i < count; i++) input.dispatchEvent(new Event('change', { bubbles: true }))
+  }, count)
+  const bottom = () => log.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)
+  await emit(510)
+  await expect(log.locator(':scope > div')).toHaveCount(500)
+  await expect.poll(bottom).toBeLessThanOrEqual(1)
+  await log.evaluate((element) => { element.scrollTop = 0 })
+  expect(await bottom()).toBeGreaterThan(100)
+  await emit(1)
+  await expect(log.locator(':scope > div')).toHaveCount(500)
+  await expect.poll(bottom).toBeLessThanOrEqual(1)
+  await log.evaluate((element) => { element.scrollTop = 0 })
+  await page.getByRole('button', { name: 'Hide console', exact: true }).click()
+  await emit(1)
+  await page.getByRole('button', { name: 'Show console', exact: true }).click()
+  await expect.poll(bottom).toBeLessThanOrEqual(1)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(bottom).toBeLessThanOrEqual(1)
 })
 
 test('resolved downstream islands are notes on the canvas and in the report', async ({ page }) => {

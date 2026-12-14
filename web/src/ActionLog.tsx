@@ -19,6 +19,7 @@ export default function ActionLog() {
       if (!(event.target instanceof Element)) return
       const control = event.target.closest('button, a[download]')
       if (!control || control.matches(':disabled')) return
+      if (control.closest('.console-filters') || control.matches('.react-flow__controls-zoomin, .react-flow__controls-zoomout, .react-flow__controls-fitview')) return
       const node = nodeOf(control)
       const name = nameOf(control)
       const file = control instanceof HTMLAnchorElement ? control.download : ''

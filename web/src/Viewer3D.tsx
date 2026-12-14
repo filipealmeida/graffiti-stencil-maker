@@ -173,7 +173,6 @@ export default function Viewer3D({ parts, plate: metadata, defects }: { parts: P
     let idle: number | null = null
     controls.addEventListener('start', () => setInteracting(true))
     controls.addEventListener('end', () => {
-      logAction(`3D camera: ${camera.position.toArray().map((x) => x.toFixed(2)).join(', ')}; target ${controls.target.toArray().map((x) => x.toFixed(2)).join(', ')}`, useStudio.getState().bench ?? '')
       if (idle) window.clearTimeout(idle)
       idle = window.setTimeout(() => setInteracting(false), 80)
     })

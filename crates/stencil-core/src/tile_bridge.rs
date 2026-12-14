@@ -14,6 +14,7 @@ pub enum BridgeSpacing {
     Closest,
     Spread,
     Aligned,
+    AlmostGreedy,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -28,7 +29,7 @@ pub struct BridgeParams {
     /// Total plate height of the stencil (top of the layered solid).
     pub plate_top: f64,
     pub flip: bool,
-    /// Minimum attachment-position angle, or undirected line-axis angle for Aligned.
+    /// Minimum attachment-position angle, or undirected line-axis angle for line strategies.
     pub min_angle_deg: f64,
     pub spacing: BridgeSpacing,
     pub max_length: f64,
@@ -94,6 +95,22 @@ pub fn join_mm(bp: &BridgeParams) -> f64 {
         .max(pieces::SPECK_MM)
 }
 
+pub(crate) fn cell_mm(bridge_mm: f64, size: [f64; 2]) -> f64 {
+    (bridge_mm / 4.0)
+        .max(0.2)
+        .max(size[0].max(size[1]) / 1500.0)
+}
+
+impl BridgeParams {
+    pub(crate) fn contact_cells(&self, cell: f64) -> i64 {
+        if self.min_contact_mm > 0.0 {
+            (self.min_contact_mm / cell).ceil() as i64 + 4
+        } else {
+            0
+        }
+    }
+}
+
 /// A mesh that, unioned into `m`, joins its separate pieces; `None` when `m` is a single piece.
 /// `avoid` boxes (connector pockets) remain open.
 pub fn bridge_mesh(
@@ -119,15 +136,15 @@ pub fn bridge_pieces(
     if pieces.count() < 2 {
         return Ok(None);
     }
+    crate::progress::step("rasterizing islands", 0.0);
     let (lo, hi) = m.bounds();
-    let cell = (bp.bridge_mm / 4.0)
-        .max(0.2)
-        .max((hi[0] - lo[0]).max(hi[1] - lo[1]) / 1500.0);
+    let cell = cell_mm(bp.bridge_mm, [hi[0] - lo[0], hi[1] - lo[1]]);
     let (w, h) = (
         (((hi[0] - lo[0]) / cell).ceil() as usize).max(1),
         (((hi[1] - lo[1]) / cell).ceil() as usize).max(1),
     );
     let label = pieces.raster([lo[0], lo[1]], cell, w, h);
+    crate::progress::step("preparing clearance masks", 0.08);
     let mut count = vec![0usize; pieces.count()];
     for &l in &label {
         if l > 0 {
@@ -172,30 +189,38 @@ pub fn bridge_pieces(
         .collect();
     let radius = ((bp.bridge_mm / cell).round() as i64).max(1);
     let mut rise = vec![f32::NAN; w * h];
-    let carved = bridge_labelled(
-        &mut grid,
-        &label,
-        frame as u32 + 1,
-        radius,
-        &mut rise,
-        bp.per_island.clamp(1, 5),
-        bp.min_angle_deg,
-        bp.max_length,
-        Some(&avoid_mask),
-        Some(&edge),
-        if bp.min_contact_mm > 0.0 {
-            (bp.min_contact_mm / cell).ceil() as i64 + 4
-        } else {
-            0
-        },
-        bp.spacing,
-    );
+    let carved = {
+        let _phase = crate::progress::scope("planning", 0.1, 0.7);
+        bridge_labelled(
+            &mut grid,
+            &label,
+            frame as u32 + 1,
+            radius,
+            &mut rise,
+            bp.per_island.clamp(1, 5),
+            bp.min_angle_deg,
+            bp.max_length,
+            Some(&avoid_mask),
+            Some(&edge),
+            bp.contact_cells(cell),
+            bp.spacing,
+        )
+    };
     if carved.carved == 0 {
+        crate::progress::step("no feasible bridge spans", 1.0);
         return Ok(None);
     }
 
     let mut out = Mesh::default();
-    for path in &carved.paths {
+    crate::progress::step("building bridge meshes", 0.72);
+    for (index, path) in carved.paths.iter().enumerate() {
+        if index == 0 || index * 100 / carved.paths.len() != (index - 1) * 100 / carved.paths.len()
+        {
+            crate::progress::step(
+                &format!("building bridge mesh {}/{}", index + 1, carved.paths.len()),
+                0.72 + 0.25 * index as f64 / carved.paths.len() as f64,
+            );
+        }
         let mut bridge = if let Some(axis) = path.axis {
             geometry::build_axis(axis, [lo[0], lo[1]], cell, bp)?
         } else {
@@ -216,8 +241,10 @@ pub fn bridge_pieces(
         }
         out = merged;
     }
+    crate::progress::step("keeping connector pockets open", 0.98);
     for &(lo, hi) in avoid {
         out = out.subtract(&Mesh::cuboid(lo, hi))?;
     }
+    crate::progress::step("bridge meshes complete", 1.0);
     Ok(Some(out))
 }

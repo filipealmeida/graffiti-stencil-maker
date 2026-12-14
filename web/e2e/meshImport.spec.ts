@@ -37,6 +37,7 @@ test('3D import is in Build, previews a solid, and replaces and undoes the sourc
 })
 
 test('imported models survive reload and saved projects reopen in a fresh browser', async ({ page, browser }) => {
+  await page.addInitScript(() => { Reflect.deleteProperty(window, 'showSaveFilePicker') })
   await addImport(page)
   await page.reload()
   await done(page)

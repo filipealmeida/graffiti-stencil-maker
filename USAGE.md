@@ -110,7 +110,17 @@ neighbour's shorter route does not prevent an island from reaching the main piec
 An island that no alignment can still reach once the others are
 placed gets the best straight bridge that meets the same rules, off any shared axis.
 
-In Aligned, the minimum angle is the smaller angle between different undirected line
+**Almost greedy** is an experimental alternative (`--bridge-spacing "almost greedy"`).
+It bounds the initial search to 18 directions and sampled offsets, then refines using
+36 directions around every island still missing a requested route. Cleanup scores complete
+tile-length lines through nearby established bridges, checks farther bridges when necessary,
+then tries constrained off-axis connections. Junctions preserve shared bottlenecks when counting
+independent routes. This heuristic can miss feasible connections; remaining islands,
+weak contacts and unmet route targets are reported. Existing spacing defaults are unchanged.
+Contact retries skip identical effective widths. The console and CLI report each tile,
+the active phase, and advancing progress through planning, meshing and verification.
+
+In Aligned and Almost greedy, the minimum angle is the smaller angle between different undirected line
 axes touching the same original island: parallel and opposite directions are 0 degrees,
 perpendicular is 90 degrees. Both sides of one selected alignment share one direction;
 their separate connections can still provide two independent routes to the main piece.
@@ -342,7 +352,10 @@ automatically and remain in its log even when a later run clears the toolbar sta
 are summarized when they settle. Workbench consoles show the current node's engine messages and global
 action results (such as saving and undo). Download messages mean the file was handed to the browser, which
 does not report whether it was ultimately saved. Export the log to retain it beyond the session;
-the most recent 500 lines are kept.
+the most recent 500 lines are kept. The console follows the newest messages automatically,
+including when the buffer is full. Expand it with **Show console** to toggle **Info**,
+**Warnings** and **Errors** independently; Export includes only the messages currently shown.
+Panning and zooming the canvas or previews do not add messages.
 
 The **+ trace / + stencil / + post** menus add nodes by stage; long menus flow into several columns and scroll
 inside themselves when they reach the bottom of the page. **+ All** lists every node, most used first; the badge
@@ -426,4 +439,4 @@ Chain **Tile plan → Stencil (or Vector stencil) → Pads → Screws**. The mas
 
 ## Projects
 
-A new project gets a random name like `swift_turing` (**New** picks another; it is the first item of the menu). The **Project ▾** menu has New, Save (Ctrl+S; in browsers that can write files it asks for the file once and then overwrites that same file on every save, and *Save as…* picks another; elsewhere it downloads; the file is `<project name>.stencil.json`), Open… (Ctrl+O, or drop a `.stencil.json` on the canvas), **Export everything…** (one zip: the project file, every final model, `findings.txt` and a README) and New. A dot beside the name means changes since the last file save. Separately, a debounced, versioned browser recovery draft is saved locally; its status appears in the footer and pending changes are flushed when the page is closed or reloaded. This is not a substitute for saving a project file. If a draft is malformed or from an unsupported version, the studio reports the problem and preserves it until you explicitly discard it. An empty canvas shows a card with Open image and Open a project.
+A new project gets a random name like `swift_turing` (**New** picks another; it is the first item of the menu). The **Project ▾** menu has New, Save (Ctrl+S; in browsers that can write files it asks for the file once and then overwrites that same file on every save, and *Save as…* opens the file dialog on every click so you can choose another name or directory; elsewhere it downloads, and you can enable your browser's “ask where to save” download setting to choose a directory; the file is `<project name>.stencil.json`), Open… (Ctrl+O, or drop a `.stencil.json` on the canvas), **Export everything…** (one zip: the project file, every final model, `findings.txt` and a README) and New. Cancelling the file dialog leaves the previous save destination unchanged; picker or write errors are reported rather than downloading to a different location. A dot beside the name means changes since the last file save. Separately, a debounced, versioned browser recovery draft is saved locally; its status appears in the footer and pending changes are flushed when the page is closed or reloaded. This is not a substitute for saving a project file. If a draft is malformed or from an unsupported version, the studio reports the problem and preserves it until you explicitly discard it. An empty canvas shows a card with Open image and Open a project.
