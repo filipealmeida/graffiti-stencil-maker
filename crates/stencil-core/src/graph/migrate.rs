@@ -7,7 +7,7 @@
 use serde_json::{json, Value as Json};
 
 /// Bridge parameters the stencil and Split volume nodes used to have.
-const LEGACY: [&str; 9] = [
+const LEGACY: [&str; 11] = [
     "bridge_mm",
     "bridges_per_island",
     "bridge_spacing",
@@ -17,10 +17,12 @@ const LEGACY: [&str; 9] = [
     "raised_bridges",
     "z_bridging",
     "bridge_islands",
+    "z_bridge_height_mm",
+    "bridge_height_mm",
 ];
 
 /// The ones the Bridges node has too.
-const KEPT: [&str; 7] = [
+const KEPT: [&str; 8] = [
     "bridge_mm",
     "bridges_per_island",
     "bridge_spacing",
@@ -28,6 +30,7 @@ const KEPT: [&str; 7] = [
     "bridge_max_length",
     "raised_bridges",
     "z_bridging",
+    "bridge_height_mm",
 ];
 
 pub(super) fn migrate(graph: &Json) -> Json {
@@ -75,6 +78,39 @@ pub(super) fn migrate(graph: &Json) -> Json {
         insert_bridges(&mut g, &id, &ty);
     }
     for n in g["nodes"].as_array_mut().into_iter().flatten() {
+        if n["type"] == "tone_patterns" {
+            if !n["params"].is_object() {
+                n["params"] = json!({});
+            }
+            let params = n["params"].as_object_mut().unwrap();
+            let has_old_settings = params.contains_key("kind")
+                || (1..=crate::colour::MAX_RUNGS).any(|k| {
+                    ["kind", "spacing", "cover"]
+                        .iter()
+                        .any(|name| params.contains_key(&format!("{name}_{k}")))
+                });
+            let legacy = params.get("tone_mode") == Some(&json!("classic"))
+                || (!params.contains_key("tone_mode") && has_old_settings);
+            if legacy {
+                if let Some(kind) = params.get("kind").cloned() {
+                    params.insert("lattice_default".into(), kind);
+                }
+                for k in 1..=crate::colour::MAX_RUNGS {
+                    for name in ["kind", "spacing", "cover"] {
+                        if let Some(value) = params.get(&format!("{name}_{k}")).cloned() {
+                            params.insert(format!("lattice_{name}_{}", k + 1), value);
+                        }
+                    }
+                }
+            }
+            params.remove("tone_mode");
+            params.remove("kind");
+            for k in 1..=crate::colour::MAX_RUNGS {
+                for name in ["kind", "spacing", "cover"] {
+                    params.remove(&format!("{name}_{k}"));
+                }
+            }
+        }
         if n["type"] == "bridges" {
             if !n["params"].is_object() {
                 n["params"] = json!({});
@@ -84,6 +120,17 @@ pub(super) fn migrate(graph: &Json) -> Json {
                 .unwrap()
                 .entry("bridge_min_contact_mm")
                 .or_insert(json!(0.0));
+            let params = n["params"].as_object_mut().unwrap();
+            if !params.contains_key("bridge_height_mm") {
+                if let Some(height) = params.remove("z_bridge_height_mm") {
+                    params.insert("bridge_height_mm".into(), height);
+                }
+            } else {
+                params.remove("z_bridge_height_mm");
+            }
+            if params.get("z_bridging") == Some(&json!("ramp")) {
+                params.insert("z_bridging".into(), json!("chamfered"));
+            }
         }
     }
     g
@@ -101,6 +148,9 @@ fn insert_bridges(g: &mut Json, id: &str, ty: &str) {
                 if let Some(v) = p.remove(k) {
                     if KEPT.contains(&k) {
                         params.insert(k.into(), v);
+                    } else if k == "z_bridge_height_mm" && !params.contains_key("bridge_height_mm")
+                    {
+                        params.insert("bridge_height_mm".into(), v);
                     } else if k == "bridge_islands" {
                         wanted = v != json!(false);
                     }
@@ -173,10 +223,25 @@ mod tests {
     }
 
     #[test]
+    fn old_ramp_settings_migrate_to_a_chamfered_bridge() {
+        let g = json!({"nodes": [
+            {"id": "old", "type": "bridges", "params": {
+                "z_bridging": "ramp",
+                "z_bridge_height_mm": 2.4
+            }}
+        ], "edges": []});
+        let m = migrate(&g);
+        assert_eq!(m["nodes"][0]["params"]["z_bridging"], "chamfered");
+        assert_eq!(m["nodes"][0]["params"]["bridge_height_mm"], 2.4);
+        assert!(m["nodes"][0]["params"].get("z_bridge_height_mm").is_none());
+        assert_eq!(migrate(&m), m);
+    }
+
+    #[test]
     fn a_stencil_with_bridge_parameters_gets_a_bridges_node_after_it() {
         let g = json!({
             "nodes": [
-                {"id": "s", "type": "stencil", "params": {"width_mm": 100, "bridge_mm": 2.5, "bridge_passes": 4}},
+                {"id": "s", "type": "stencil", "params": {"width_mm": 100, "bridge_mm": 2.5, "bridge_passes": 4, "z_bridging": "ramp", "z_bridge_height_mm": 2.4}},
                 {"id": "t", "type": "tiles", "params": {"bridge_islands": true, "bridge_mm": 1.6}},
                 {"id": "o", "type": "tiles", "params": {"bridge_islands": false}},
             ],
@@ -191,6 +256,8 @@ mod tests {
         let b = nodes.iter().find(|n| n["id"] == "s-bridges").unwrap();
         assert_eq!(b["type"], "bridges");
         assert_eq!(b["params"]["bridge_mm"], 2.5);
+        assert_eq!(b["params"]["z_bridging"], "chamfered");
+        assert_eq!(b["params"]["bridge_height_mm"], 2.4);
         assert!(nodes[0]["params"].get("bridge_mm").is_none());
         assert_eq!(nodes[0]["params"]["width_mm"], 100);
         let e = m["edges"].as_array().unwrap();

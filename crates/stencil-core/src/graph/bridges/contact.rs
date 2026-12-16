@@ -34,6 +34,22 @@ fn length(a: Point) -> f64 {
     a[0].hypot(a[1])
 }
 
+fn bounds(edges: &[Segment]) -> ([f64; 2], [f64; 2]) {
+    let mut low = [f64::MAX; 2];
+    let mut high = [f64::MIN; 2];
+    for p in edges.iter().flatten() {
+        for axis in 0..2 {
+            low[axis] = low[axis].min(p[axis]);
+            high[axis] = high[axis].max(p[axis]);
+        }
+    }
+    (low, high)
+}
+
+fn overlaps(a: ([f64; 2], [f64; 2]), b: ([f64; 2], [f64; 2])) -> bool {
+    (0..2).all(|axis| a.0[axis] <= b.1[axis] + EPS && b.0[axis] <= a.1[axis] + EPS)
+}
+
 fn slice(m: &Mesh, labels: &[usize], z: f64) -> BTreeMap<usize, Vec<Segment>> {
     let mut out: BTreeMap<usize, Vec<Segment>> = BTreeMap::new();
     for (t, &label) in m.t.iter().zip(labels) {
@@ -53,22 +69,75 @@ fn slice(m: &Mesh, labels: &[usize], z: f64) -> BTreeMap<usize, Vec<Segment>> {
     out
 }
 
-fn inside(p: Point, edges: &[Segment]) -> bool {
-    let mut odd = false;
-    for &[a, b] in edges {
-        if (a[1] > p[1]) != (b[1] > p[1])
-            && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
-        {
-            odd = !odd;
-        }
-    }
-    odd
+struct BoundaryIndex<'a> {
+    edges: &'a [Segment],
+    bins: Vec<Vec<usize>>,
+    low: f64,
+    high: f64,
+    margin: f64,
 }
 
-fn covered([a, b]: Segment, edges: &[Segment]) -> Vec<Segment> {
+impl<'a> BoundaryIndex<'a> {
+    fn new(edges: &'a [Segment]) -> Self {
+        let (low, high) = bounds(edges);
+        let mut index = Self {
+            edges,
+            bins: vec![Vec::new(); (edges.len() / 32).clamp(1, 256)],
+            low: low[1],
+            high: high[1],
+            margin: edges
+                .iter()
+                .map(|&[a, b]| (a[0] - b[0]).abs().max((a[1] - b[1]).abs()))
+                .fold(1.0, f64::max)
+                * EPS,
+        };
+        for (i, edge) in edges.iter().enumerate() {
+            let a = index.bin(edge[0][1].min(edge[1][1]));
+            let b = index.bin(edge[0][1].max(edge[1][1]));
+            for bin in &mut index.bins[a..=b] {
+                bin.push(i);
+            }
+        }
+        index
+    }
+
+    fn bin(&self, y: f64) -> usize {
+        (((y - self.low) / (self.high - self.low).max(EPS) * self.bins.len() as f64) as usize)
+            .min(self.bins.len() - 1)
+    }
+
+    fn inside(&self, p: Point) -> bool {
+        if p[1] < self.low || p[1] > self.high {
+            return false;
+        }
+        self.bins[self.bin(p[1])].iter().fold(false, |odd, &i| {
+            let [a, b] = self.edges[i];
+            odd ^ ((a[1] > p[1]) != (b[1] > p[1])
+                && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]))
+        })
+    }
+}
+
+fn covered([a, b]: Segment, index: &BoundaryIndex<'_>) -> Vec<Segment> {
     let d = sub(b, a);
     let mut cuts = vec![0.0, 1.0];
-    for &[c, e] in edges {
+    let low = a[1].min(b[1]);
+    let high = a[1].max(b[1]);
+    if high < index.low - index.margin || low > index.high + index.margin {
+        return Vec::new();
+    }
+    let first = index.bin(low - index.margin);
+    let last = index.bin(high + index.margin);
+    for &i in index.bins[first..=last].iter().flatten() {
+        let [c, e] = index.edges[i];
+        let margin = (c[0] - e[0]).abs().max((c[1] - e[1]).abs()).max(1.0) * EPS;
+        if c[0].min(e[0]) > a[0].max(b[0]) + margin
+            || c[0].max(e[0]) < a[0].min(b[0]) - margin
+            || c[1].min(e[1]) > high + margin
+            || c[1].max(e[1]) < low - margin
+        {
+            continue;
+        }
         let v = sub(e, c);
         let den = cross(d, v);
         if den.abs() < 1e-12 {
@@ -84,7 +153,7 @@ fn covered([a, b]: Segment, edges: &[Segment]) -> Vec<Segment> {
     cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-10);
     let at = |t: f64| [a[0] + t * d[0], a[1] + t * d[1]];
     cuts.windows(2)
-        .filter(|t| inside(at((t[0] + t[1]) * 0.5), edges))
+        .filter(|t| index.inside(at((t[0] + t[1]) * 0.5)))
         .map(|t| [at(t[0]), at(t[1])])
         .filter(|s| length(sub(s[0], s[1])) > EPS)
         .collect()
@@ -199,16 +268,17 @@ pub(super) fn measure(original: &Mesh, bridge: &Mesh, layer: f64) -> Contacts {
             let z = band[0] + fraction * (band[1] - band[0]);
             let solids = slice(original, &original_labels, z);
             let bridges = slice(bridge, &bridge_labels, z);
+            let solid_bounds: BTreeMap<_, _> = solids
+                .iter()
+                .map(|(&s, edges)| (s, bounds(edges)))
+                .collect();
             for (&b, edges) in &bridges {
-                let mut low = [f64::MAX; 2];
-                let mut high = [f64::MIN; 2];
-                for p in edges.iter().flatten() {
-                    for axis in 0..2 {
-                        low[axis] = low[axis].min(p[axis]);
-                        high[axis] = high[axis].max(p[axis]);
-                    }
-                }
+                let (low, high) = bounds(edges);
+                let index = BoundaryIndex::new(edges);
                 for (&s, boundary) in &solids {
+                    if !overlaps((low, high), solid_bounds[&s]) {
+                        continue;
+                    }
                     let contacts = boundary
                         .iter()
                         .filter(|e| {
@@ -217,7 +287,7 @@ pub(super) fn measure(original: &Mesh, bridge: &Mesh, layer: f64) -> Contacts {
                                     && e[0][axis].min(e[1][axis]) <= high[axis]
                             })
                         })
-                        .flat_map(|&e| covered(e, edges))
+                        .flat_map(|&e| covered(e, &index))
                         .collect();
                     if let Some(width) = narrowest_patch(contacts) {
                         widths
@@ -257,13 +327,22 @@ pub(super) fn attachments(
     let z = plane + if flip { layer * 0.01 } else { -layer * 0.01 };
     let solids = slice(original, &original_labels, z);
     let bridges = slice(bridge, &bridge_labels, z);
+    let solid_bounds: BTreeMap<_, _> = solids
+        .iter()
+        .map(|(&s, edges)| (s, bounds(edges)))
+        .collect();
     let mut counts = vec![0; n];
     let mut links = Vec::new();
     for (junction, edges) in bridges.values().enumerate() {
+        let bridge_bounds = bounds(edges);
+        let index = BoundaryIndex::new(edges);
         let contacts: Vec<_> = solids
             .iter()
             .filter_map(|(&s, boundary)| {
-                let contact: Vec<_> = boundary.iter().flat_map(|&e| covered(e, edges)).collect();
+                if !overlaps(bridge_bounds, solid_bounds[&s]) {
+                    return None;
+                }
+                let contact: Vec<_> = boundary.iter().flat_map(|&e| covered(e, &index)).collect();
                 (!contact.is_empty()).then_some((s, patches(contact).len()))
             })
             .collect();
@@ -308,6 +387,60 @@ pub(super) fn attachments(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_boundary_matches_full_scan() {
+        let mut edges = Vec::new();
+        for i in 0..64 {
+            let a = i as f64;
+            let b = a + 1.0;
+            edges.extend([
+                [[a, 0.0], [b, 0.0]],
+                [[64.0, a], [64.0, b]],
+                [[b, 64.0], [a, 64.0]],
+                [[0.0, b], [0.0, a]],
+            ]);
+        }
+        let index = BoundaryIndex::new(&edges);
+        let slow = |[a, b]: Segment| {
+            let d = sub(b, a);
+            let mut cuts = vec![0.0, 1.0];
+            for &[c, e] in &edges {
+                let v = sub(e, c);
+                let den = cross(d, v);
+                if den.abs() < 1e-12 {
+                    continue;
+                }
+                let t = cross(sub(c, a), v) / den;
+                let u = cross(sub(c, a), d) / den;
+                if (0.0..=1.0).contains(&t) && (-EPS..=1.0 + EPS).contains(&u) {
+                    cuts.push(t);
+                }
+            }
+            cuts.sort_by(f64::total_cmp);
+            cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-10);
+            let at = |t: f64| [a[0] + t * d[0], a[1] + t * d[1]];
+            cuts.windows(2)
+                .filter(|t| {
+                    let p = at((t[0] + t[1]) * 0.5);
+                    edges.iter().fold(false, |odd, &[a, b]| {
+                        odd ^ ((a[1] > p[1]) != (b[1] > p[1])
+                            && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]))
+                    })
+                })
+                .map(|t| [at(t[0]), at(t[1])])
+                .filter(|s| length(sub(s[0], s[1])) > EPS)
+                .collect::<Vec<_>>()
+        };
+        for x in [-1.0, 0.0, 0.5, 15.0, 63.5, 64.0, 65.0] {
+            for y in [-1.0, 0.0, 0.5, 31.0, 63.5, 64.0, 65.0] {
+                for end in [[65.0, y], [x, 65.0], [65.0, 65.0], [-1.0, -1.0]] {
+                    let segment = [[x, y], end];
+                    assert_eq!(covered(segment, &index), slow(segment), "{segment:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn attachments_on_neighbours_do_not_hide_the_only_route_to_the_main_piece() {

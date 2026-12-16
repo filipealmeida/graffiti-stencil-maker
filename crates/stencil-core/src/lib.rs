@@ -9,6 +9,7 @@ use islands::*;
 use layered::*;
 
 pub mod colour;
+pub mod lattice;
 mod cut_sheet;
 mod decimate;
 mod decode;
@@ -67,6 +68,8 @@ pub struct Params {
     /// Bridges rise one layer at a time from the island, so the first layer keeps every island.
     pub raised_bridges: bool,
     pub z_bridging: ZBridging,
+    /// Vertical thickness of raised bridges.
+    pub bridge_height_mm: f64,
     /// Copies of the final layer stacked on top for strength.
     pub extra_top_layers: u32,
     /// Print upside down: a 180 degree rotation about the Y axis.
@@ -103,13 +106,14 @@ pub(crate) fn plate_grid(
     (mpx, w, h, width_mm / w as f64)
 }
 
-/// How raised bridges climb: `Steps` grows the island layer by layer; `Easy` runs islands the full height and
-/// starts all bridges at half height.
+/// How raised bridges are built: `Steps` rises from the first layer, `Easy` starts at half the plate height, and
+/// `Chamfered` uses a fixed-height bridge with a triangular cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ZBridging {
     #[default]
     Steps,
     Easy,
+    Chamfered,
 }
 
 impl Default for Params {
@@ -129,6 +133,7 @@ impl Default for Params {
             layer_height_mm: 0.2,
             raised_bridges: false,
             z_bridging: ZBridging::Easy,
+            bridge_height_mm: 2.0,
             extra_top_layers: 1,
             flip: false,
             min_island_mm2: 0.0,
@@ -277,19 +282,55 @@ pub fn stencil_from_paint(
                             .clamp(1, base_layers as i64 - 1) as u32
                     }
                     ZBridging::Easy => (base_layers / 2).max(1) as u32,
+                    ZBridging::Chamfered => {
+                        let bridge_layers = bridge_height_layers(p.bridge_height_mm, lh, l)
+                            + bridge_cap_layers(p.bridge_height_mm, lh, l);
+                        l - bridge_layers
+                    }
                 }
             } else {
                 0
             };
         }
     }
+    let chamfered_profile = if p.raised_bridges
+        && p.bridging
+        && base_layers > 1
+        && p.z_bridging == ZBridging::Chamfered
+    {
+        let bridge_pixels: Vec<_> = (0..w * h)
+            .map(|i| !original[i] && !rise[i].is_nan())
+            .collect();
+        let base_layers = bridge_height_layers(p.bridge_height_mm, lh, l);
+        let cap_layers = bridge_cap_layers(p.bridge_height_mm, lh, l);
+        let bridge_layers = base_layers + cap_layers;
+        Some(RasterChamferedProfile::new(
+            bridge_pixels,
+            w,
+            h,
+            s,
+            l,
+            l - bridge_layers,
+            base_layers,
+            cap_layers,
+            p.flip,
+        ))
+    } else {
+        None
+    };
     fix_diagonals_k(&mut kmin, w, h, l);
 
-    let top = Grid {
+    let mut top = Grid {
         w,
         h,
-        m: kmin.iter().map(|&k| k < l).collect(),
+        m: if let Some(profile) = &chamfered_profile {
+            let bridge = profile.section(l - 1);
+            (0..w * h).map(|i| original[i] || bridge[i]).collect()
+        } else {
+            kmin.iter().map(|&k| k < l).collect()
+        },
     };
+    fix_diagonals(&mut top);
     stats.islands_remaining = label_islands(&top).0;
     let flare_end = if p.min_first_layer_width_mm > 0.0 {
         let taper_layers = (p.first_layer_taper_mm / lh).ceil().max(1.0) as u32;
@@ -325,7 +366,30 @@ pub fn stencil_from_paint(
     progress::step("layer map", 0.5);
     stats.overhang_area_mm2 = overhang_area(&kmin, w, h, l, s, lh, p.max_overhang_deg, p.flip);
 
-    let mut mesh = if flare_end.iter().any(|&end| end > 0) {
+    let mut mesh = if let Some(profile) = &chamfered_profile {
+        layered_mesh_by_layer(
+            l as usize,
+            |k| {
+                let bridge = profile.section(k as u32);
+                let k_from_end = l.saturating_sub(1).saturating_sub(k as u32);
+                (0..w * h)
+                    .map(|i| {
+                        original[i]
+                            || bridge[i]
+                            || if p.flip {
+                                flare_end[i] > k_from_end
+                            } else {
+                                flare_end[i] > k as u32
+                            }
+                    })
+                    .collect()
+            },
+            w,
+            h,
+            s,
+            lh,
+        )?
+    } else if flare_end.iter().any(|&end| end > 0) {
         layered_mesh_with_flare(&kmin, &flare_end, w, h, l, s, lh, p.flip)?
     } else {
         layered_mesh(&kmin, w, h, l, s, lh)?
@@ -350,6 +414,93 @@ pub fn stencil_from_paint(
     })
 }
 
+pub(crate) fn bridge_height_layers(height_mm: f64, layer_height_mm: f64, total_layers: u32) -> u32 {
+    ((height_mm / layer_height_mm).ceil() as u32).clamp(1, total_layers.max(1))
+}
+
+pub(crate) fn bridge_cap_layers(height_mm: f64, layer_height_mm: f64, total_layers: u32) -> u32 {
+    bridge_height_layers(height_mm * 0.5, layer_height_mm, total_layers)
+}
+
+struct RasterChamferedProfile {
+    bridge: Vec<bool>,
+    labels: Vec<u32>,
+    interior_mm: Vec<f32>,
+    max_interior_mm: Vec<f32>,
+    bottom_layer: u32,
+    cap_start: u32,
+    cap_layers: u32,
+    total_layers: u32,
+    flip: bool,
+}
+
+impl RasterChamferedProfile {
+    fn new(
+        bridge: Vec<bool>,
+        w: usize,
+        h: usize,
+        cell_mm: f64,
+        total_layers: u32,
+        bottom_layer: u32,
+        base_layers: u32,
+        cap_layers: u32,
+        flip: bool,
+    ) -> Self {
+        let (_, labels) = label_islands(&Grid {
+            w,
+            h,
+            m: bridge.clone(),
+        });
+        let outside: Vec<_> = bridge.iter().map(|&on| !on).collect();
+        let interior_mm: Vec<_> = edt_sq(&outside, w, h)
+            .into_iter()
+            .map(|d| d.sqrt() * cell_mm as f32)
+            .collect();
+        let count = labels.iter().copied().max().unwrap_or(0) as usize + 1;
+        let mut max_interior_mm = vec![0.0f32; count];
+        for (i, &label) in labels.iter().enumerate() {
+            if label != 0 {
+                max_interior_mm[label as usize] =
+                    max_interior_mm[label as usize].max(interior_mm[i]);
+            }
+        }
+        Self {
+            bridge,
+            labels,
+            interior_mm,
+            max_interior_mm,
+            bottom_layer,
+            cap_start: bottom_layer + base_layers,
+            cap_layers,
+            total_layers,
+            flip,
+        }
+    }
+
+    fn section(&self, layer: u32) -> Vec<bool> {
+        if layer < self.bottom_layer || layer >= self.total_layers {
+            return vec![false; self.bridge.len()];
+        }
+        let base_start = self.total_layers - (self.cap_start - self.bottom_layer);
+        if (!self.flip && layer < self.cap_start) || (self.flip && layer >= base_start) {
+            return self.bridge.clone();
+        }
+        let progress = if self.flip {
+            1.0 - (layer - self.bottom_layer) as f32 / self.cap_layers as f32
+        } else {
+            (layer - self.cap_start) as f32 / self.cap_layers as f32
+        };
+        self.bridge
+            .iter()
+            .enumerate()
+            .map(|(i, &on)| {
+                on && self.interior_mm[i]
+                    >= self.max_interior_mm[self.labels[i] as usize] * progress
+            })
+            .collect()
+    }
+}
+
 pub(crate) fn validate(p: &Params) -> Result<(), String> {
     if p.width_mm < 20.0 || p.width_mm > 2000.0 {
         return Err(format!("width must be 20-2000 mm, got {}", p.width_mm));
@@ -362,6 +513,24 @@ pub(crate) fn validate(p: &Params) -> Result<(), String> {
             "layer height must be 0.05-5 mm, got {}",
             p.layer_height_mm
         ));
+    }
+    if !p.bridge_height_mm.is_finite() || p.bridge_height_mm < 0.0 {
+        return Err("bridge height must be 0 or more".into());
+    }
+    if p.z_bridging == ZBridging::Chamfered {
+        if p.bridge_height_mm <= 0.0 {
+            return Err("bridge height must be positive for chamfered bridges".into());
+        }
+        let total_layers =
+            ((p.thickness_mm / p.layer_height_mm).round() as u32) + p.extra_top_layers;
+        let base_layers = bridge_height_layers(p.bridge_height_mm, p.layer_height_mm, total_layers);
+        let cap_layers = bridge_cap_layers(p.bridge_height_mm, p.layer_height_mm, total_layers);
+        if base_layers as u64 + cap_layers as u64 > total_layers as u64 {
+            let total_height = total_layers as f64 * p.layer_height_mm;
+            return Err(format!(
+                "bridge profile height must not exceed the plate height ({total_height} mm)"
+            ));
+        }
     }
     if !p.bridge_min_angle_deg.is_finite() || !(0.0..=90.0).contains(&p.bridge_min_angle_deg) {
         return Err("minimum angle between bridges must be 0-90 degrees".into());
@@ -630,6 +799,84 @@ mod tests {
         assert_eq!(o.stats.first_layer_islands, 1);
         assert_eq!(o.stats.islands_remaining, 0);
         assert!(o.stats.watertight);
+    }
+
+    #[test]
+    fn chamfered_bridges_keep_first_layer_islands() {
+        let p = Params {
+            resolution: 120,
+            thickness_mm: 6.0,
+            raised_bridges: true,
+            z_bridging: ZBridging::Chamfered,
+            bridge_height_mm: 2.0,
+            ..Params::default()
+        };
+        let o = make_stencil(&ring(), &p).unwrap();
+        assert_eq!(o.stats.first_layer_islands, 1);
+        assert_eq!(o.stats.islands_remaining, 0);
+        assert!(o.stats.watertight);
+    }
+
+    #[test]
+    fn raster_chamfer_tapers_from_the_full_width_bridge_perimeter() {
+        let (w, h, total_layers, base_layers, cap_layers) = (24, 16, 41, 10, 5);
+        let bottom_layer = total_layers - base_layers - cap_layers;
+        let mut bridge = vec![false; w * h];
+        for y in 3..13 {
+            for x in 3..21 {
+                bridge[y * w + x] = true;
+            }
+        }
+        let profile = RasterChamferedProfile::new(
+            bridge,
+            w,
+            h,
+            0.2,
+            total_layers,
+            bottom_layer,
+            base_layers,
+            cap_layers,
+            false,
+        );
+        let row_width = |layer| {
+            let section = profile.section(layer);
+            (0..h).filter(|&y| section[y * w + 10]).count()
+        };
+        assert_eq!(row_width(bottom_layer), 10);
+        assert_eq!(row_width(bottom_layer + base_layers - 1), 10);
+        assert_eq!(row_width(bottom_layer + base_layers), 10);
+        assert_eq!(row_width(total_layers - 1), 4);
+    }
+
+    #[test]
+    fn flipped_raster_chamfer_tapers_away_from_the_build_plate() {
+        let (w, h, total_layers, base_layers, cap_layers) = (24, 16, 41, 10, 5);
+        let bottom_layer = total_layers - base_layers - cap_layers;
+        let mut bridge = vec![false; w * h];
+        for y in 3..13 {
+            for x in 3..21 {
+                bridge[y * w + x] = true;
+            }
+        }
+        let profile = RasterChamferedProfile::new(
+            bridge,
+            w,
+            h,
+            0.2,
+            total_layers,
+            bottom_layer,
+            base_layers,
+            cap_layers,
+            true,
+        );
+        let row_width = |layer| {
+            let section = profile.section(layer);
+            (0..h).filter(|&y| section[y * w + 10]).count()
+        };
+        assert_eq!(row_width(bottom_layer), 2);
+        assert!(row_width(bottom_layer + cap_layers - 1) > 4);
+        assert_eq!(row_width(bottom_layer + cap_layers), 10);
+        assert_eq!(row_width(total_layers - 1), 10);
     }
 
     #[test]

@@ -149,6 +149,8 @@ fn cleanup_uses_a_complete_line_and_preserves_shared_bottlenecks() {
         aligned: true,
         footprints: Vec::new(),
         record_footprints: true,
+        endpoint_validator: None,
+        on_add: None,
     };
     let bridge = Gap {
         ends: [1, 2],

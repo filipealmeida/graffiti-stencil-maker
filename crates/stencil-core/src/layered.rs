@@ -461,7 +461,7 @@ pub(crate) fn layered_mesh_with_flare(
     )
 }
 
-fn layered_mesh_by_layer(
+pub(crate) fn layered_mesh_by_layer(
     layers: usize,
     mut footprint: impl FnMut(usize) -> Vec<bool>,
     w: usize,

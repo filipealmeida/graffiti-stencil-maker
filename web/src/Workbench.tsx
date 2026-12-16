@@ -16,6 +16,7 @@ import { useStudio, type StudioNode } from './store'
 import { parseEdits, stringify, type LayoutInfo } from './layoutEdit'
 import useDialogFocus from './useDialogFocus'
 import CatalogueLabel from './CatalogueLabel'
+import LatticePanel from './LatticePanel'
 const Viewer3D = lazy(() => import('./Viewer3D'))
 
 const STATS = ['islands_found', 'bridges_added', 'islands_remaining', 'watertight', 'triangles', 'overhang_area_mm2', 'layers', 'size_mm']
@@ -36,6 +37,7 @@ export default function Workbench() {
   const [mode, setMode] = useState<'plate' | 'tiles'>('plate')
   const [meshPanel, setMeshPanel] = useState<'controls' | 'information'>('controls')
   const [showMeshInfo, setShowMeshInfo] = useState(true)
+  const [showLattices, setShowLattices] = useState(true)
   const meshInfoId = useId()
   const meshControlsId = useId()
   const [info, setInfo] = useState<Record<string, any> | null>(null)
@@ -191,6 +193,8 @@ export default function Workbench() {
         <span className="spacer" />
         {isModel && <button className="mesh-info-toggle" aria-expanded={showMeshInfo} aria-controls={meshInfoId}
           onClick={() => setShowMeshInfo(!showMeshInfo)}>{showMeshInfo ? 'Hide information' : 'Show information'}</button>}
+        {t.id === 'tone_patterns' && <button className="btn" aria-expanded={showLattices} aria-controls="lattice-picker"
+          onClick={() => setShowLattices(!showLattices)}>{showLattices ? 'Hide lattices' : 'Show lattices'}</button>}
         <span className="mut">{runSummary(run, busy)}</span>
       </div>
       {run?.state === 'running' && <div className="bar"><i style={{ width: `${(run.progress ?? 0) * 100}%` }} /></div>}
@@ -206,7 +210,7 @@ export default function Workbench() {
           <Presets key={node.id} node={node} />
           {run?.state === 'error' && !isModel && <div className="err">{run.error}</div>}
           <ParamForm node={node} type={t} before={isModel ? undefined : actions} />
-          {t.id === 'source' && <ImageInfoPanel imageId={String(node.data.params.image_id)} resolution={Number(node.data.params.resolution ?? 1000)} />}
+          {t.id === 'source' && <ImageInfoPanel nodeId={node.id} imageId={String(node.data.params.image_id)} resolution={Number(node.data.params.resolution ?? 1000)} percent={Number(node.data.params.resolution_percent ?? 0)} />}
           </div>
           <div className="panel-foot"><DeleteNode id={node.id} /></div>
         </aside>
@@ -218,6 +222,7 @@ export default function Workbench() {
           {cur && !cutView && (cur.kind === 'image' || cur.kind === 'mask' || cur.kind === 'shapes' || cur.kind === 'tiles' || cur.kind === 'layer' || cur.kind === 'any') && cur.key && (
             <ImageView key={`${cur.id}`} src={artifactUrl(cur.key, cur.out)} kind={cur.kind === 'mask' ? 'mask' : 'image'}
               under={cur.kind === 'mask' && cur.id.startsWith('out:') ? imageFor(cur.key) : undefined}
+              blendInput={t.id === 'tone_patterns'}
               layout={cur.kind === 'tiles' && cur.id.startsWith('out:') && node.data.type === 'tile_layout' && info?.kind === 'tiles' && info.pocket_list
                 ? { info: info as LayoutInfo, edits: parseEdits(node.data.params.edits),
                     onCommit: (e) => setParam(node.id, 'edits', stringify(e)), onReset: () => setParam(node.id, 'edits', '') }
@@ -232,6 +237,7 @@ export default function Workbench() {
             {cur?.kind === 'parts' && <Viewer3D parts={partsList()} plate={info?.meta?.plate} />}
           </Suspense>
         </section>
+        {t.id === 'tone_patterns' && showLattices && <LatticePanel key={node.id} node={node} type={t} />}
         {isModel && <aside className="bench-object-info" id={meshInfoId} aria-label="Object information">
           <h3>Object information</h3>
           <MeshProperties node={node} info={model.displayInfo} error={model.error} updating={!model.snapshot} />

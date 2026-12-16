@@ -97,6 +97,22 @@
 .imgbar .warn {
   color: var(--warn);
 }
+.input-blend-bar {
+  flex-wrap: wrap;
+}
+.input-blend-bar > span:first-child {
+  flex: 1 1 100px;
+  min-width: 0;
+}
+.input-blend-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.input-blend-control input {
+  width: 90px;
+}
 .bench {
   position: fixed;
   inset: 14px;
@@ -146,6 +162,36 @@
   flex: 1;
   min-width: 0;
   position: relative;
+}
+.bench-lattices {
+  width: 300px;
+  flex: none;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+.bench-lattices h3 { margin: 0 0 8px; font-size: 13px; }
+.lattice-target { display: flex; flex-direction: column; gap: 5px; }
+.lattice-auto { margin: 8px 0; }
+.lattice-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.lattice-option {
+  min-width: 0;
+  padding: 4px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.lattice-option[aria-pressed="true"], .lattice-auto[aria-pressed="true"] { border-color: var(--acc); outline: 1px solid var(--acc); }
+.lattice-thumb { display: block; width: 100%; aspect-ratio: 1; background-repeat: no-repeat; background-color: white; }
+.lattice-option span:last-child { display: block; padding-top: 4px; font-size: 11px; }
+@media (max-width: 900px) {
+  .bench-body { position: relative; }
+  .bench-lattices { position: absolute; z-index: 3; right: 0; top: 0; bottom: 0; width: min(300px, 85%); box-shadow: -8px 0 20px #0008; }
 }
 .bench-object-info {
   width: 300px;

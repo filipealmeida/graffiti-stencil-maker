@@ -61,6 +61,7 @@ pub(super) fn catalogue() -> Vec<NodeDef> {
             params: vec![
                 json!({"name": "image_id", "label": "Image", "kind": "text", "default": "", "group": null}),
                 num("resolution", "Working resolution (px)", 1000.0, 20.0, 2000.0, 10.0, None, true),
+                num("resolution_percent", "Working resolution (%)", 0.0, 0.0, 100.0, 1.0, None, true),
             ],
             doc: "The input picture, resized to the working resolution that every mask downstream is traced at.",
             run: run_source,
@@ -178,9 +179,23 @@ pub(super) fn catalogue() -> Vec<NodeDef> {
             params: vec![
                 num("colours", "Colours", 3.0, 2.0, 10.0, 1.0, None, true),
                 num("smooth", "Pre-blur (px)", 0.0, 0.0, 6.0, 0.5, None, false),
+                num("edge_smooth", "Edge-preserving smoothing (px)", 0.0, 0.0, 6.0, 0.5, None, false),
+                num("edge_sensitivity", "Smoothing colour tolerance", 30.0, 1.0, 150.0, 1.0, None, false),
             ],
-            doc: "Quantizes the picture to N colours (k-means in Lab space) so every region has exactly one flat colour.",
+            doc: "Quantizes the picture to N colours (k-means in Lab space) so every region has exactly one flat colour. Optional edge-preserving smoothing reduces texture while limiting smoothing across strong colour boundaries.",
             run: run_reduce,
+        },
+        NodeDef {
+            id: "clean_colours",
+            label: "Remove colour specks",
+            stage: "trace",
+            inputs: vec![("image", "image", true)],
+            outputs: vec![("image", "image")],
+            params: vec![
+                num("min_area", "Minimum region area (px²)", 20.0, 1.0, 100000.0, 1.0, None, true),
+            ],
+            doc: "Merges small four-connected regions in a reduced image into the adjacent colour sharing the longest boundary. Insert after Reduce colours and before Apply tone patterns. Area is measured at the working image resolution; larger thresholds can remove useful details.",
+            run: run_clean_colours,
         },
         NodeDef {
             id: "split_colours",
@@ -203,7 +218,7 @@ pub(super) fn catalogue() -> Vec<NodeDef> {
             inputs: vec![("image", "image", true)],
             outputs: vec![("mask", "mask"), ("tones", "image")],
             params: tone_params(),
-            doc: "Ranks the colours of a reduced image by lightness. The darkest becomes solid paint, the lightest stays empty, and the tones between get patterns that thin out step by step. Dots leave islands that a Bridges node joins. One tone per colour of the input (up to 10).",
+            doc: "Ranks reduced colours by lightness. By default the darkest is solid, the lightest empty, and intermediate colours use lattices. Each colour can override the type, spacing, coverage and angle. Patterned paint can leave stencil islands that need bridges. Up to 10 colours.",
             run: run_tones,
         },
         NodeDef {
@@ -530,11 +545,13 @@ pub(super) fn catalogue() -> Vec<NodeDef> {
                 num("bridge_mm", "Bridge width (mm)", 1.6, 0.4, 6.0, 0.1, Some("Bridges"), false),
                 num("bridge_min_contact_mm", "Minimum bridge contact (mm)", 0.4, 0.0, 12.0, 0.1, Some("Bridges"), false),
                 num("bridges_per_island", "Bridges per island", 1.0, 1.0, 5.0, 1.0, Some("Bridges"), true),
-                choice("bridge_spacing", "Bridge spacing", "aligned", &["closest", "spread", "aligned", "almost greedy"], Some("Bridges")),
+                choice("bridge_spacing", "Bridge spacing", "aligned", &["closest", "spread", "aligned", "almost greedy", "local graph", "tile spans"], Some("Bridges")),
+                num("local_graph_passes", "Local graph passes", 1.0, 1.0, 4.0, 1.0, Some("Bridges"), true),
                 num("bridge_min_angle_deg", "Minimum angle between bridges (deg)", 45.0, 15.0, 90.0, 5.0, Some("Bridges"), false),
-                num("bridge_max_length", "Longest bridge in spread mode (x shortest)", 4.0, 1.0, 16.0, 0.5, Some("Bridges"), false),
+                num("bridge_max_length", "Longest bridge (x shortest)", 4.0, 1.0, 16.0, 0.5, Some("Bridges"), false),
                 flag("raised_bridges", "Raised bridges", true, Some("Bridges")),
-                choice("z_bridging", "Z bridging", "easy", &["easy", "steps"], Some("Bridges")),
+                choice("z_bridging", "Z bridging", "easy", &["easy", "steps", "chamfered"], Some("Bridges")),
+                num("bridge_height_mm", "Bridge height (mm)", 2.0, 0.1, 20.0, 0.1, Some("Bridges"), false),
             ],
             doc: "Joins every separate piece (island) of a solid, or of each tile of some parts, to the biggest piece with bridges on the stencil's top layer. A solid in gives the bridged solid and the same plate as one part; parts in give the bridged parts only. Minimum bridge contact prefers substantial landing sites and flares bridge ends without widening the whole span. Contacts are checked through the bridge height after clipping to the tile; shortfalls are reported per tile. The target is geometric, not a strength guarantee. 0 keeps the original unreinforced bridges. Use after a Stencil node or Split volume. Already connected geometry is left unchanged; changing this setting does not repair bridges made upstream. Islands with no suitable face are reported.",
             run: bridges::run_bridges,
@@ -737,15 +754,8 @@ pub(super) fn split_outputs() -> Vec<(&'static str, &'static str)> {
 }
 
 pub(super) fn tone_params() -> Vec<Json> {
-    let kinds = [
-        "auto",
-        "lines",
-        "dots",
-        "crosshatch",
-        "checker",
-        "solid",
-        "empty",
-    ];
+    let mut lattice_kinds = vec!["auto", "lines", "dots", "crosshatch", "checker", "solid", "empty"];
+    lattice_kinds.extend_from_slice(crate::lattice::LATTICES);
     let mut v = vec![
         num(
             "plate_width_mm",
@@ -758,7 +768,7 @@ pub(super) fn tone_params() -> Vec<Json> {
             true,
         ),
         flag("invert", "Invert", false, None),
-        choice("kind", "Default pattern type", "auto", &kinds[..5], None),
+        choice("lattice_default", "Default lattice type", "auto", &lattice_kinds, None),
         num(
             "spacing_mm",
             "Default pattern spacing (mm)",
@@ -780,35 +790,13 @@ pub(super) fn tone_params() -> Vec<Json> {
             true,
         ),
     ];
-    for k in 1..=colour::MAX_RUNGS {
-        let g = format!("Tone {k}");
-        v.push(choice(
-            &format!("kind_{k}"),
-            "Type",
-            "auto",
-            &kinds,
-            Some(&g),
-        ));
-        v.push(num(
-            &format!("spacing_{k}"),
-            "Spacing (mm)",
-            0.0,
-            0.0,
-            20.0,
-            0.1,
-            Some(&g),
-            false,
-        ));
-        v.push(num(
-            &format!("cover_{k}"),
-            "Coverage (%)",
-            0.0,
-            0.0,
-            95.0,
-            1.0,
-            Some(&g),
-            false,
-        ));
+    for k in 1..=colour::MAX_RUNGS + 2 {
+        let g = format!("Colour {k}");
+        v.push(choice(&format!("lattice_kind_{k}"), "Type", "auto", &lattice_kinds, Some(&g)));
+        v.push(num(&format!("lattice_spacing_{k}"), "Spacing (mm)", 0.0, 0.0, 20.0, 0.1, Some(&g), false));
+        v.push(num(&format!("lattice_cover_{k}"), "Coverage (%)", 0.0, 0.0, 95.0, 1.0, Some(&g), false));
+        v.push(num(&format!("lattice_angle_{k}"), "Angle (deg)", -1.0, -1.0, 360.0, 1.0, Some(&g), false));
+        v.push(flag(&format!("lattice_invert_{k}"), "Invert pattern", false, Some(&g)));
     }
     v
 }

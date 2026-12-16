@@ -7,8 +7,8 @@ import Tooltip from './Tooltip'
 import messages from './messages'
 
 /** Overlay preferences outlive the component: it remounts whenever a run replaces the result. */
-const usePrefs = create<{ overlay: boolean; opacity: number; snap: boolean; set: (p: Partial<{ overlay: boolean; opacity: number; snap: boolean }>) => void }>()(
-  persist((set) => ({ overlay: true, opacity: 0.6, snap: true, set: (p) => set(p) }), { name: 'studio.imageview' }),
+const usePrefs = create<{ overlay: boolean; opacity: number; inputOpacity: number; snap: boolean; set: (p: Partial<{ overlay: boolean; opacity: number; inputOpacity: number; snap: boolean }>) => void }>()(
+  persist((set) => ({ overlay: true, opacity: 0.6, inputOpacity: 0.4, snap: true, set: (p) => set(p) }), { name: 'studio.imageview' }),
 )
 
 /** Lets the tile layout be edited by hand: the plate's seams and connector blocks are drawn over the preview. */
@@ -16,12 +16,12 @@ export interface LayoutProps { info: LayoutInfo; edits: LayoutEdits; onCommit: (
 /** Lets Collage layers be dragged: their rectangles (canvas pixels, y down) are drawn over the preview. */
 export interface LayerBox { input: string; x: number; y: number; w: number; h: number; src?: string }
 export interface LayersProps { width: number; height: number; boxes: LayerBox[]; preview: boolean; editing: boolean; onEditing: (on: boolean) => void; selected?: string; onSelect: (input: string) => void; onMove: (input: string, dx: number, dy: number, now?: boolean) => void }
-interface Props { src: string; under?: string; kind: 'image' | 'mask'; layout?: LayoutProps; layers?: LayersProps }
+interface Props { src: string; under?: string; kind: 'image' | 'mask'; blendInput?: boolean; layout?: LayoutProps; layers?: LayersProps }
 
 /** Zoomable, pannable raster view. A mask can be laid over the image it was derived from. */
-export default function ImageView({ src, under, kind, layout, layers }: Props) {
+export default function ImageView({ src, under, kind, blendInput, layout, layers }: Props) {
   const [view, setView] = useState({ k: 1, x: 0, y: 0 })
-  const { overlay, opacity, snap, set: setPrefs } = usePrefs()
+  const { overlay, opacity, inputOpacity, snap, set: setPrefs } = usePrefs()
   const drag = useRef<{ x: number; y: number } | null>(null)
   const host = useRef<HTMLDivElement>(null)
   const grab = useRef<Drag | null>(null)
@@ -43,7 +43,7 @@ export default function ImageView({ src, under, kind, layout, layers }: Props) {
       return { k, x: px - (px - v.x) * g, y: py - (py - v.y) * g }
     })
   }
-  const showUnder = !!under && kind === 'mask' && overlay
+  const showUnder = !!under && kind === 'mask' && (blendInput || overlay)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [imgs, setImgs] = useState<{ top?: HTMLImageElement; under?: HTMLImageElement }>({})
   const [box, setBox] = useState({ w: 0, h: 0 })
@@ -97,7 +97,7 @@ export default function ImageView({ src, under, kind, layout, layers }: Props) {
     g.translate(box.w / 2 + view.x, box.h / 2 + view.y)
     g.scale(view.k, view.k)
     g.fillStyle = '#fff'
-    if (imgs.under && showUnder) {
+    if (imgs.under && showUnder && !blendInput) {
       g.fillRect(-bw / 2, -bh / 2, bw, bh)
       g.drawImage(imgs.under, -bw / 2, -bh / 2, bw, bh)
       g.globalCompositeOperation = 'multiply'
@@ -118,9 +118,14 @@ export default function ImageView({ src, under, kind, layout, layers }: Props) {
       }
       g.restore()
     } else g.drawImage(top, -bw / 2, -bh / 2, bw, bh)
+    if (blendInput && imgs.under && showUnder) {
+      g.globalAlpha = inputOpacity
+      g.drawImage(imgs.under, -bw / 2, -bh / 2, bw, bh)
+      g.globalAlpha = 1
+    }
     if (layout) drawLayout(g, layout.info, bw, bh, view.k, live)
     if (layers) drawLayers(g, layers, bw, bh, view.k, lmove)
-  }, [imgs, box, view, opacity, showUnder, kind, layout, live, layers, lmove, limgs])
+  }, [imgs, box, view, opacity, inputOpacity, showUnder, blendInput, kind, layout, live, layers, lmove, limgs])
 
   /** Canvas pixels under a pointer, when layers are shown. */
   const canvasAt = (e: React.PointerEvent) => {
@@ -235,7 +240,7 @@ export default function ImageView({ src, under, kind, layout, layers }: Props) {
       >
         <canvas ref={canvas} className="imgcanvas" />
       </div>
-      <div className="imgbar">
+      <div className={`imgbar${blendInput ? ' input-blend-bar' : ''}`}>
         <span>{Math.round(view.k * 100)}% · wheel zoom, drag pan, double-click reset{layout && ' · drag a seam or block to edit the layout'}{layers && (layers.editing ? ' · editing: drag a layer, arrow keys nudge (Shift ×10), hold Alt to skip snapping' : '')}</span>
         {layers && (
           <>
@@ -251,7 +256,9 @@ export default function ImageView({ src, under, kind, layout, layers }: Props) {
         {layout && layout.info.edits_ignored > 0 && <span className="warn">{layout.info.edits_ignored} edit(s) no longer fit and were ignored</span>}
         <span role="status" aria-live="polite" className="layout-note">{live?.why ? `Can't drop here: ${live.why}.` : note}</span>
         {under && kind === 'mask' && (
-          <>
+          blendInput ? <label className="input-blend-control">Input picture <input type="range" min={0} max={1} step={0.05} value={inputOpacity}
+            aria-label="Input picture opacity" aria-valuetext={`${Math.round(inputOpacity * 100)}%`}
+            onChange={(e) => setPrefs({ inputOpacity: +e.target.value })} /> {Math.round(inputOpacity * 100)}%</label> : <>
             <label><input type="checkbox" checked={overlay} onChange={(e) => setPrefs({ overlay: e.target.checked })} /> over source</label>
             {overlay && <input type="range" min={0.1} max={1} step={0.05} value={opacity} onChange={(e) => setPrefs({ opacity: +e.target.value })} />}
           </>

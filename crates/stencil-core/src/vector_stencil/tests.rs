@@ -60,9 +60,11 @@ fn random_shapes_always_build_island_free_watertight_plates() {
             (false, ZBridging::Steps),
             (true, ZBridging::Steps),
             (true, ZBridging::Easy),
+            (true, ZBridging::Chamfered),
         ] {
             let p = Params {
                 width_mm: 80.0,
+                thickness_mm: if z == ZBridging::Chamfered { 6.0 } else { 2.0 },
                 margin_mm: 4.0,
                 bridges_per_island: 1 + (seed as u32 % 5),
                 bridge_min_angle_deg: if seed % 2 == 0 { 45.0 } else { 0.0 },
@@ -84,6 +86,57 @@ fn random_shapes_always_build_island_free_watertight_plates() {
         }
     }
     assert!(built >= 40, "only {built} plates built");
+}
+
+#[test]
+fn chamfered_bridge_tapers_from_its_full_width_perimeter() {
+    let layers = bridge_steps(
+        [0.0, 0.0],
+        [20.0, 0.0],
+        2.0,
+        40,
+        41,
+        ZBridging::Chamfered,
+        2.0,
+        0.2,
+        false,
+    );
+    assert_eq!(layers.first().unwrap().0, 26);
+    assert_eq!(layers.last().unwrap().0, 40);
+    let width = |layer: u32| {
+        let poly = &layers.iter().find(|(k, _)| *k == layer).unwrap().1;
+        let lo = poly.iter().map(|p| p.y).min().unwrap();
+        let hi = poly.iter().map(|p| p.y).max().unwrap();
+        (hi - lo) as f64 / UNITS_PER_MM
+    };
+    assert!((width(26) - 2.0).abs() < 1e-4);
+    assert!((width(35) - 2.0).abs() < 1e-4);
+    assert!((width(36) - 2.0).abs() < 1e-4);
+    assert!((width(40) - 0.4).abs() < 1e-4);
+
+    let flipped = bridge_steps(
+        [0.0, 0.0],
+        [20.0, 0.0],
+        2.0,
+        40,
+        41,
+        ZBridging::Chamfered,
+        2.0,
+        0.2,
+        true,
+    );
+    assert_eq!(flipped.first().unwrap().0, 27);
+    assert_eq!(flipped.last().unwrap().0, 41);
+    let width = |layer: u32| {
+        let poly = &flipped.iter().find(|(k, _)| *k == layer).unwrap().1;
+        let lo = poly.iter().map(|p| p.y).min().unwrap();
+        let hi = poly.iter().map(|p| p.y).max().unwrap();
+        (hi - lo) as f64 / UNITS_PER_MM
+    };
+    assert!((width(27) - 0.4).abs() < 1e-4);
+    assert!((width(30) - 1.6).abs() < 1e-4);
+    assert!((width(31) - 2.0).abs() < 1e-4);
+    assert!((width(41) - 2.0).abs() < 1e-4);
 }
 
 #[test]

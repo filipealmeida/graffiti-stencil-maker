@@ -14,6 +14,7 @@
 |---|---|---|---|---|
 | `image_id` | Image | text | `""` | text |
 | `resolution` | Working resolution (px) | int | `1000.0` | 20.0 to 2000.0 |
+| `resolution_percent` | Working resolution (%) | int | `0.0` | 0.0 to 100.0 |
 
 ### Text (`text`)
 
@@ -89,6 +90,14 @@
 |---|---|---|---|---|
 | `colours` | Colours | int | `3.0` | 2.0 to 10.0 |
 | `smooth` | Pre-blur (px) | float | `0.0` | 0.0 to 6.0 |
+| `edge_smooth` | Edge-preserving smoothing (px) | float | `0.0` | 0.0 to 6.0 |
+| `edge_sensitivity` | Smoothing colour tolerance | float | `30.0` | 1.0 to 150.0 |
+
+### Remove colour specks (`clean_colours`)
+
+| Parameter | Label | Type | Default | Range or choices |
+|---|---|---|---|---|
+| `min_area` | Minimum region area (px²) | int | `20.0` | 1.0 to 100000.0 |
 
 ### Split colours (`split_colours`)
 
@@ -104,33 +113,59 @@
 |---|---|---|---|---|
 | `plate_width_mm` | Plate width (mm) | int | `100.0` | 20.0 to 2000.0 |
 | `invert` | Invert | bool | `false` | true \| false |
-| `kind` | Default pattern type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker |
+| `lattice_default` | Default lattice type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
 | `spacing_mm` | Default pattern spacing (mm) | float | `2.5` | 0.0 to 20.0 |
 | `angle` | Default pattern angle (deg) | int | `45.0` | 0.0 to 90.0 |
-| `kind_1` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty |
-| `spacing_1` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
-| `cover_1` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
-| `kind_2` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty |
-| `spacing_2` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
-| `cover_2` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
-| `kind_3` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty |
-| `spacing_3` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
-| `cover_3` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
-| `kind_4` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty |
-| `spacing_4` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
-| `cover_4` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
-| `kind_5` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty |
-| `spacing_5` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
-| `cover_5` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
-| `kind_6` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty |
-| `spacing_6` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
-| `cover_6` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
-| `kind_7` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty |
-| `spacing_7` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
-| `cover_7` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
-| `kind_8` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty |
-| `spacing_8` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
-| `cover_8` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_kind_1` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `lattice_spacing_1` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
+| `lattice_cover_1` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_angle_1` | Angle (deg) | float | `-1.0` | -1.0 to 360.0 |
+| `lattice_invert_1` | Invert pattern | bool | `false` | true \| false |
+| `lattice_kind_2` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `lattice_spacing_2` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
+| `lattice_cover_2` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_angle_2` | Angle (deg) | float | `-1.0` | -1.0 to 360.0 |
+| `lattice_invert_2` | Invert pattern | bool | `false` | true \| false |
+| `lattice_kind_3` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `lattice_spacing_3` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
+| `lattice_cover_3` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_angle_3` | Angle (deg) | float | `-1.0` | -1.0 to 360.0 |
+| `lattice_invert_3` | Invert pattern | bool | `false` | true \| false |
+| `lattice_kind_4` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `lattice_spacing_4` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
+| `lattice_cover_4` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_angle_4` | Angle (deg) | float | `-1.0` | -1.0 to 360.0 |
+| `lattice_invert_4` | Invert pattern | bool | `false` | true \| false |
+| `lattice_kind_5` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `lattice_spacing_5` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
+| `lattice_cover_5` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_angle_5` | Angle (deg) | float | `-1.0` | -1.0 to 360.0 |
+| `lattice_invert_5` | Invert pattern | bool | `false` | true \| false |
+| `lattice_kind_6` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `lattice_spacing_6` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
+| `lattice_cover_6` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_angle_6` | Angle (deg) | float | `-1.0` | -1.0 to 360.0 |
+| `lattice_invert_6` | Invert pattern | bool | `false` | true \| false |
+| `lattice_kind_7` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `lattice_spacing_7` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
+| `lattice_cover_7` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_angle_7` | Angle (deg) | float | `-1.0` | -1.0 to 360.0 |
+| `lattice_invert_7` | Invert pattern | bool | `false` | true \| false |
+| `lattice_kind_8` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `lattice_spacing_8` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
+| `lattice_cover_8` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_angle_8` | Angle (deg) | float | `-1.0` | -1.0 to 360.0 |
+| `lattice_invert_8` | Invert pattern | bool | `false` | true \| false |
+| `lattice_kind_9` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `lattice_spacing_9` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
+| `lattice_cover_9` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_angle_9` | Angle (deg) | float | `-1.0` | -1.0 to 360.0 |
+| `lattice_invert_9` | Invert pattern | bool | `false` | true \| false |
+| `lattice_kind_10` | Type | choice | `"auto"` | auto \| lines \| dots \| crosshatch \| checker \| solid \| empty \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical hexagon with hexagonal substructures \| hierarchical hexagon with kagome substructures \| hierarchical hexagon with triangular substructures \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical hexagon with re-entrant substructures \| hierarchical hexagon with hexachiral substructures \| hierarchical vertex-based hexagon \| hierarchical kagome with triangular substructures \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `lattice_spacing_10` | Spacing (mm) | float | `0.0` | 0.0 to 20.0 |
+| `lattice_cover_10` | Coverage (%) | float | `0.0` | 0.0 to 95.0 |
+| `lattice_angle_10` | Angle (deg) | float | `-1.0` | -1.0 to 360.0 |
+| `lattice_invert_10` | Invert pattern | bool | `false` | true \| false |
 
 ### Smooth mask (`smooth`)
 
@@ -373,11 +408,13 @@
 | `bridge_mm` | Bridge width (mm) | float | `1.6` | 0.4 to 6.0 |
 | `bridge_min_contact_mm` | Minimum bridge contact (mm) | float | `0.4` | 0.0 to 12.0 |
 | `bridges_per_island` | Bridges per island | int | `1.0` | 1.0 to 5.0 |
-| `bridge_spacing` | Bridge spacing | choice | `"aligned"` | closest \| spread \| aligned \| almost greedy |
+| `bridge_spacing` | Bridge spacing | choice | `"aligned"` | closest \| spread \| aligned \| almost greedy \| local graph \| tile spans |
+| `local_graph_passes` | Local graph passes | int | `1.0` | 1.0 to 4.0 |
 | `bridge_min_angle_deg` | Minimum angle between bridges (deg) | float | `45.0` | 15.0 to 90.0 |
-| `bridge_max_length` | Longest bridge in spread mode (x shortest) | float | `4.0` | 1.0 to 16.0 |
+| `bridge_max_length` | Longest bridge (x shortest) | float | `4.0` | 1.0 to 16.0 |
 | `raised_bridges` | Raised bridges | bool | `true` | true \| false |
-| `z_bridging` | Z bridging | choice | `"easy"` | easy \| steps |
+| `z_bridging` | Z bridging | choice | `"easy"` | easy \| steps \| chamfered |
+| `bridge_height_mm` | Bridge height (mm) | float | `2.0` | 0.1 to 20.0 |
 
 ### Multi-colour pack (`colour_set`)
 

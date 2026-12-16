@@ -3,8 +3,8 @@ import type { StudioNode } from './store'
 import { validateGraphSnapshot } from './projectSchema'
 
 /** Bridge settings the stencil and Split volume nodes used to have. */
-const LEGACY = ['bridge_mm', 'bridges_per_island', 'bridge_spacing', 'bridge_min_angle_deg', 'bridge_max_length', 'bridge_passes', 'raised_bridges', 'z_bridging', 'bridge_islands']
-const KEPT = ['bridge_mm', 'bridges_per_island', 'bridge_spacing', 'bridge_min_angle_deg', 'bridge_max_length', 'raised_bridges', 'z_bridging']
+const LEGACY = ['bridge_mm', 'bridges_per_island', 'bridge_spacing', 'bridge_min_angle_deg', 'bridge_max_length', 'bridge_passes', 'raised_bridges', 'z_bridging', 'bridge_islands', 'z_bridge_height_mm', 'bridge_height_mm']
+const KEPT = ['bridge_mm', 'bridges_per_island', 'bridge_spacing', 'bridge_min_angle_deg', 'bridge_max_length', 'raised_bridges', 'z_bridging', 'bridge_height_mm']
 const OWNERS = ['stencil', 'vector_stencil', 'tiles']
 
 const edgeId = (e: { source: string; sourceHandle?: string | null; target: string; targetHandle?: string | null }) =>
@@ -24,6 +24,7 @@ export function migrateProject(nodes: StudioNode[], edges: Edge[]): { nodes: Stu
     const rest: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(n.data.params)) {
       if (!LEGACY.includes(k)) rest[k] = v
+      else if (k === 'z_bridge_height_mm' && !('bridge_height_mm' in params)) params.bridge_height_mm = v
       else if (KEPT.includes(k)) params[k] = v
     }
     const wanted = n.data.params.bridge_islands !== false
@@ -43,8 +44,34 @@ export function migrateProject(nodes: StudioNode[], edges: Edge[]): { nodes: Stu
     es.push({ ...link, id: edgeId(link) })
     ns.push({ id, type: 'studio', position: { x: n.position.x + 300, y: n.position.y + 110 }, data: { type: 'bridges', params, title: undefined } })
   }
-  ns = ns.map((n) => n.data.type === 'bridges' && !('bridge_min_contact_mm' in n.data.params)
-    ? { ...n, data: { ...n.data, params: { ...n.data.params, bridge_min_contact_mm: 0 } } }
-    : n)
+  ns = ns.map((n) => {
+    if (n.data.type === 'tone_patterns') {
+      const params = { ...n.data.params }
+      const hasOldSettings = 'kind' in params || Array.from({ length: 8 }, (_, i) => i + 1)
+        .some((k) => ['kind', 'spacing', 'cover'].some((name) => `${name}_${k}` in params))
+      const legacy = params.tone_mode === 'classic' || (!('tone_mode' in params) && hasOldSettings)
+      if (legacy) {
+        if ('kind' in params) params.lattice_default = params.kind
+        for (let k = 1; k <= 8; k++) {
+          for (const name of ['kind', 'spacing', 'cover']) {
+            if (`${name}_${k}` in params) params[`lattice_${name}_${k + 1}`] = params[`${name}_${k}`]
+          }
+        }
+      }
+      delete params.tone_mode
+      delete params.kind
+      for (let k = 1; k <= 8; k++) {
+        for (const name of ['kind', 'spacing', 'cover']) delete params[`${name}_${k}`]
+      }
+      return { ...n, data: { ...n.data, params } }
+    }
+    if (n.data.type !== 'bridges') return n
+    const params = { ...n.data.params }
+    if (!('bridge_height_mm' in params) && 'z_bridge_height_mm' in params) params.bridge_height_mm = params.z_bridge_height_mm
+    delete params.z_bridge_height_mm
+    if (params.z_bridging === 'ramp') params.z_bridging = 'chamfered'
+    if (!('bridge_min_contact_mm' in params)) params.bridge_min_contact_mm = 0
+    return { ...n, data: { ...n.data, params } }
+  })
   return { nodes: ns, edges: es }
 }

@@ -29,6 +29,27 @@ test('legacy bridge and complexity migrations still apply after validation', () 
   expect(migrated.edges[0].target).toBe('old-bridges')
 })
 
+test('old ramp bridge settings migrate to the chamfered height profile', () => {
+  const legacy = node('old')
+  legacy.data = { type: 'bridges', params: { z_bridging: 'ramp', z_bridge_height_mm: 2.4 } }
+  const migrated = migrateProject([legacy], [])
+  expect(migrated.nodes[0].data.params).toMatchObject({ z_bridging: 'chamfered', bridge_height_mm: 2.4 })
+  expect(migrated.nodes[0].data.params).not.toHaveProperty('z_bridge_height_mm')
+})
+
+test('old tone settings migrate to numbered colours without a mode switch', () => {
+  const nodes = [
+    { ...node('old'), data: { type: 'tone_patterns', params: { kind_1: 'dots', spacing_1: 3, cover_1: 40 } } },
+    { ...node('classic'), data: { type: 'tone_patterns', params: { tone_mode: 'classic', kind: 'crosshatch' } } },
+    { ...node('new'), data: { type: 'tone_patterns', params: { tone_mode: 'lattices', kind_1: 'dots', lattice_kind_2: 'hexagon' } } },
+  ]
+  const migrated = migrateProject(nodes, [])
+  expect(migrated.nodes[0].data.params).toEqual({ lattice_kind_2: 'dots', lattice_spacing_2: 3, lattice_cover_2: 40 })
+  expect(migrated.nodes[1].data.params).toEqual({ lattice_default: 'crosshatch' })
+  expect(migrated.nodes[2].data.params).toEqual({ lattice_kind_2: 'hexagon' })
+  expect(migrateProject(migrated.nodes, migrated.edges)).toEqual(migrated)
+})
+
 test('invalid envelopes and unsupported versions are reported', () => {
   for (const input of [null, [], {}, { version: 3, graph: graph() }, { version: '2', graph: graph() }]) {
     expect(() => parseProject(input)).toThrow(/project/i)

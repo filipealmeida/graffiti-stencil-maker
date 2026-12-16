@@ -191,7 +191,7 @@ export const useStudio = create<State>((set, get) => ({
       const peer = get().nodes.find((n) => name in n.data.params)
       if (peer && name in defaults) shared[name] = peer.data.params[name]
     }
-    const node: StudioNode = { id, type: 'studio', position, data: { type, params: { ...defaults, ...shared, ...params }, title } }
+    const node: StudioNode = { id, type: 'studio', position, data: { type, params: { ...defaults, ...shared, ...(type === 'source' ? { resolution_percent: 100 } : {}), ...params }, title } }
     const usage = { ...get().usage, [type]: (get().usage[type] ?? 0) + 1 }
     try { localStorage.setItem(USAGE_KEY, JSON.stringify(usage)) } catch { /* the count is a convenience */ }
     set((s) => ({ nodes: [...s.nodes, node], selected: id, usage }))
@@ -289,11 +289,13 @@ export const useStudio = create<State>((set, get) => ({
     const { addNode, connect } = get()
     set({ nodes: [], edges: [], runs: {}, selected: null })
     const src = addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
-    const red = addNode('reduce', { colours: 3 }, { x: 400, y: 60 })
-    const tp = addNode('tone_patterns', {}, { x: 760, y: 60 })
+    const red = addNode('reduce', { colours: 3 }, { x: 320, y: 60 })
+    const clean = addNode('clean_colours', {}, { x: 590, y: 60 })
+    const tp = addNode('tone_patterns', {}, { x: 860, y: 60 })
     const st = addNode('stencil', { width_mm: 100, margin_mm: 6, layer_height_mm: 0.2 }, { x: stageColumn('stencil').x + 30, y: 60 })
     connect({ source: src, sourceHandle: 'image', target: red, targetHandle: 'image' })
-    connect({ source: red, sourceHandle: 'image', target: tp, targetHandle: 'image' })
+    connect({ source: red, sourceHandle: 'image', target: clean, targetHandle: 'image' })
+    connect({ source: clean, sourceHandle: 'image', target: tp, targetHandle: 'image' })
     const br = addNode('bridges', { raised_bridges: true, z_bridging: 'easy' }, { x: stageColumn('post').x + 30, y: 60 })
     connect({ source: tp, sourceHandle: 'mask', target: st, targetHandle: 'mask' })
     connect({ source: st, sourceHandle: 'solid', target: br, targetHandle: 'body' })
@@ -571,8 +573,12 @@ export function coarsen(g: GraphJson): GraphJson {
     ...g,
     nodes: g.nodes.map((n) => {
       const p = { ...n.params }
-      if (n.type === 'source' && Number(p.resolution) > DRAFT_RESOLUTION) p.resolution = DRAFT_RESOLUTION
-      if (n.type === 'bridges' && p.z_bridging === 'steps') p.z_bridging = 'easy'
+      if (n.type === 'source') {
+        const percent = Number(p.resolution_percent)
+        if (percent > 0) p.resolution_percent = Math.max(1, Math.floor(percent / 4))
+        else if (Number(p.resolution) > DRAFT_RESOLUTION) p.resolution = DRAFT_RESOLUTION
+      }
+      if (n.type === 'bridges' && (p.z_bridging === 'steps' || p.z_bridging === 'ramp' || p.z_bridging === 'chamfered')) p.z_bridging = 'easy'
       if (n.type === 'vector_stencil' && Number(p.detail) > 2) p.detail = 2
       return { ...n, params: p }
     }),

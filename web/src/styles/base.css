@@ -188,14 +188,29 @@ main {
 }
 .inspector fieldset,
 .bench-params fieldset {
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 8px;
   margin: 8px 0;
   padding: 6px 8px;
 }
+.inspector .row select,
+.bench-params .row select {
+  min-width: 0;
+  max-width: 100%;
+}
 legend {
   color: var(--mut);
   padding: 0 4px;
+}
+.tone-swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  vertical-align: middle;
+  border: 1px solid var(--mut);
+  border-radius: 2px;
 }
 .row {
   display: flex;

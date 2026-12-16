@@ -20,6 +20,7 @@ stencil artwork.svg --width 120 --thickness 3 --margin 10 --bridge 2 -o plate.st
 stencil artwork.svg --vector --bridges-per-island 3 -o plate.stl   # three bridges for every island
 stencil artwork.svg --vector --bridges-per-island 2 --bridge-spread -o plate.stl   # distribute attachment positions around islands (--bridge-min-angle DEG)
 stencil artwork.svg --bridge-spacing aligned --bridges-per-island 2 -o plate.stl  # share straight alignments across islands
+stencil artwork.svg --z-bridging chamfered --bridge-height 2 -o plate.stl  # 2 mm bridges, chamfered at the top
 stencil portrait.jpg --threshold 110 --invert
 stencil logo.png --vector --detail 4
 stencil tiled.png --tile-width 60 --tile-height 60 --connector hex --pads 4 --pad-thread M6
@@ -77,7 +78,7 @@ stencil --project tiled.json --set vector_stencil.tile_method=cut_whole -o cut/ 
 ```
 
 **Tile method** (Vector stencil with a Tile plan). `per_tile` (default) bridges each tile on its own. `cut_whole` bridges the
-whole plate once, cuts the tiles from it so neighbours meet with the same ramps, and re-bridges only what the cut leaves loose.
+whole plate once, cuts the tiles from it so neighbours meet with the same bridges, and re-bridges only what the cut leaves loose.
 On the mounting sandbox it cut seam steps from 78 mm to 12 mm but took about 4× longer (14 s against 3.5 s); on the inverted one
 it made no difference (6 mm) and took 8× longer. Loose pieces of 10 mm or less that nothing can hold are dropped and reported as
 a warning ("loose pieces dropped where tiles were cut"): paint may reach through there. Larger ones fail the build; use `per_tile`.
@@ -119,6 +120,33 @@ independent routes. This heuristic can miss feasible connections; remaining isla
 weak contacts and unmet route targets are reported. Existing spacing defaults are unchanged.
 Contact retries skip identical effective widths. The console and CLI report each tile,
 the active phase, and advancing progress through planning, meshing and verification.
+
+**Local graph** (`--bridge-spacing "local graph"`) searches nearby pieces with a grid wavefront,
+then selects short valid connections between their components. It uses attachment-position angles
+like Closest and Spread, and `bridge_max_length` as a limit relative to the shortest link. It
+checks candidate landings against the vector piece outlines, searches further for disconnected
+islands (including connections to established bridges), and adds routes across shared bottlenecks.
+Set `local_graph_passes` from 1 to 4 to search again for
+loose islands using the existing bridge network; the default is 1. Later passes search
+further around existing bridges while keeping the original constraints. They stop early
+when all grid-visible islands are supported, and can take longer without finding more bridges.
+For a saved project use `--set bridges.local_graph_passes=2`; for an image use
+`--local-graph-passes 2`.
+The search is approximate and can miss feasible bridges; final connectivity, contact and route warnings
+still apply. It does not try to place bridges on common alignment lines.
+
+**Tile spans** (`--bridge-spacing "tile spans"`) samples straight lines across the whole
+tile, choosing lines that connect the most islands and preferring fewer potential grazes and
+wider separation on ties.
+It adds continuous strips, including across paint openings, rather than only bridging gaps.
+Lines may intersect. It checks the minimum undirected line angle at each island and avoids
+connector pockets, then searches for short corrective bridges while retaining the original
+island directions. The longest-gap setting limits the corrective bridges, not full-tile strips. Contact width,
+watertightness and remaining islands are checked after clipping. The sampled search can miss
+islands and does not guarantee an optimal arrangement. With one requested route, it switches
+to corrective bridges once a new strip would reach at most one more island. For intersecting strips, the report
+conservatively verifies at most one independent route per island; higher targets produce
+warnings even if additional routes may exist.
 
 In Aligned and Almost greedy, the minimum angle is the smaller angle between different undirected line
 axes touching the same original island: parallel and opposite directions are 0 degrees,
@@ -206,7 +234,7 @@ With a binary built with the `studio` feature, `stencil studio [--port N] [--no-
 opens it in your browser; everything still runs in the browser tab. Stop it with Ctrl+C.
 The **Crop & rotate** node (Trace lane, image in, image out) crops each side by a percentage, flips, turns by 90° steps and rotates freely by up to ±45° (the canvas grows to fit and the corners are white, i.e. no paint). Place it right after the Image node.
 The **Text** node (Trace lane, no input, mask out) renders typed text (multi-line, sans or serif bold, size, line spacing, padding) as a mask that can go straight into a Stencil node. Two DejaVu Bold fonts are built in, and in a Chromium-based browser (Chrome, Edge, Brave) **Use system fonts…** lists the fonts installed on your computer after the browser's one-time permission. A project that uses a system font needs the same font installed to open elsewhere, and the command line looks them up by name in the system's font folders (see `--font`, `--font-dir` and `--list-fonts` below); the letters' inner islands (O, A, B…) are bridged like any other.
-Editing: select nodes and press Ctrl+C / Ctrl+V to copy and paste them (links between copied nodes are kept), Ctrl+D or the ⧉ button on a node to duplicate. The clipboard is internal to the tab. Every parameter has a number box beside its slider, a ↺ button when it differs from the default, and the panel has a "Reset changed settings" button. Dropping a picture on an empty studio builds the Vector template. New stencil nodes start at 200 mm wide, 5 mm thick, mesh detail 5, raised bridges on and easy Z bridging; the Image node works at 1000 px. Selecting an Image node shows its properties (file name, format and size, colour model, dpi and print size where the file stores them, SVG size, viewBox and title, the working size, brightness, the automatic threshold and how many colours it has). The view fits the graph after a load, a drop or a template. The **Templates** menu rebuilds the graph (Simple, Colour tones, Vector) around the current picture. If the app ever fails to draw, a recovery page offers Reload, Download autosave, or Discard autosave.
+Editing: select nodes and press Ctrl+C / Ctrl+V to copy and paste them (links between copied nodes are kept), Ctrl+D or the ⧉ button on a node to duplicate. The clipboard is internal to the tab. Every parameter has a number box beside its slider, a ↺ button when it differs from the default, and the panel has a "Reset changed settings" button. Dropping a picture on an empty studio builds the Vector template. New stencil nodes start at 200 mm wide, 5 mm thick, mesh detail 5, raised bridges on and easy Z bridging. The Image node defaults to full resolution; its working resolution slider sets 1–100% of the original dimensions. Existing projects keep their pixel resolution until the slider is changed. Selecting an Image node shows its properties (file name, format and size, colour model, dpi and print size where the file stores them, SVG size, viewBox and title, the working resolution and size, brightness, the automatic threshold and how many colours it has). The view fits the graph after a load, a drop or a template. The **Templates** menu rebuilds the graph (Simple, Colour tones, Vector) around the current picture. If the app ever fails to draw, a recovery page offers Reload, Download autosave, or Discard autosave.
 The 3D viewers (Stencil and Post-process outputs) show the model size (width × depth × height in mm) in the corner, and per-file sizes in the file list; for tiled output the corner shows the assembled plate. The Trace node's output has an **Export SVG** button (workbench footer and inspector) that saves the vector outlines.
 
 Build and run the studio as described in [INSTALL.md](INSTALL.md). Drop an image onto the canvas, or choose one of
@@ -237,7 +265,7 @@ builds the whole chain.
 
 The graph is arranged into three stages:
 
-1. **Trace:** Image, Threshold, Reduce colours, Split colours, Apply tone patterns, Reshape paint, Smooth mask (blur + supersample for curved edges), Trace, **Round corners**, **Remove specks**, and Rasterise shapes.
+1. **Trace:** Image, Threshold, Reduce colours, Remove colour specks, Split colours, Apply tone patterns, Reshape paint, Smooth mask (blur + supersample for curved edges), Trace, **Round corners**, **Remove specks**, and Rasterise shapes.
    Round corners and Remove specks take traced shapes and give shapes, so they sit between Trace and Vector stencil.
    *Round corners* replaces corners sharper than the chosen angle with a tangent arc of the chosen radius (px); it rounds paint tips
    (losing material) and, optionally, empty spikes (gaining it), and its `rounded` output previews the cut-off tips.
@@ -291,6 +319,53 @@ The graph is arranged into three stages:
 Use the Vector template for the traced-outline workflow. Use the Colour template for multi-colour/tone-pattern
 workflows. Double-click a node to open its workbench. Save and reopen the graph and its embedded images with the
 project controls.
+
+The Colour tones template places **Remove colour specks** between Reduce colours and Apply tone patterns. It merges
+four-connected regions smaller than the selected working-pixel area into the neighbour with the longest shared
+boundary. Increase the area carefully: small intentional details can disappear. Set it to 1 to keep every region.
+Reduce colours also offers optional edge-preserving smoothing: its radius controls spatial smoothing, and its colour
+tolerance controls how readily smoothing crosses colour boundaries. Edge-preserving smoothing is off by default for
+existing projects.
+
+### Tone-pattern lattices
+
+Apply tone patterns lists reduced colours from darkest to lightest. By default the darkest colour is solid, the
+lightest empty, and intermediate colours get different lattices. Global Invert reverses the pattern assignments,
+making the lightest solid and darkest empty, but the displayed colour order stays dark to light. Intermediate
+colours use brightness-based paint coverage, from 10% at black to 90% at white; Invert also reverses that mapping.
+Pattern lines are paint openings in the stencil. The patterns can leave isolated stencil material, so check the
+Bridges output.
+
+Double-click the node to see the lattice gallery on the right. Choose whether to apply a picture as the default or
+to one numbered colour, then click it. Each colour can override the pattern, spacing, coverage and angle in the
+controls. Each colour's **Invert pattern** checkbox swaps its paint and non-paint pixels, including for solid and
+empty. A zero per-colour spacing or coverage uses the automatic setting; an angle of -1 uses the default angle.
+The mask preview's **Input picture** slider blends the connected input picture over the mask, from 0% (mask only)
+to 100% (picture only); it does not change the exported mask.
+Lines, dots, crosshatch, checker, solid and empty are also available in the gallery and controls. Checker
+always uses 50% coverage; solid and empty use 100% and 0%. Pattern detail is limited by the working image
+resolution. These are visual stencil interpretations of lattice families, not mechanically validated structures.
+Older projects are migrated to the unified pattern controls. Their explicit intermediate tone settings move to
+the corresponding numbered colours; automatically selected intermediate patterns can change to lattices. A
+previously selected default pattern now applies to all colours, including the extremes.
+
+The generated examples below show two cells at 25% paint coverage, except checker (50%), solid (100%) and empty (0%).
+Read the names left to right, row by row.
+They are generated by `cargo run -p stencil-core --example lattice_gallery -- web/public/lattices.png`.
+
+![Gallery of generated lattice patterns](web/public/lattices.png)
+
+| 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|
+| hexagon | square | rhombus | enhanced rhombus I | enhanced rhombus II | triangle | kagome |
+| octagon | dodecagon | circle | petal nested circle | petal-shaped | C-shaped circle | six-arc |
+| quadri-arc | re-entrant hexagon | double arrowhead | star-shaped | star-triangular | star-arrowhead | re-entrant star-shaped |
+| missing rib | trichiral | tetrachiral | hexachiral | anti-trichiral | anti-tetrachiral | re-entrant anti-trichiral |
+| bio-inspired re-entrant | hexachiral II | cross-shaped I | cross-shaped II | rotating triangle | rotating quadrangle | sheet with oval openings |
+| hierarchical self-similar hexagon | hierarchical hexagon with hexagonal substructures | hierarchical hexagon with kagome substructures | hierarchical hexagon with triangular substructures | hierarchical triangle | hierarchical square | hierarchical spiderweb |
+| pomelo peel inspired | horseshoe-shaped | hierarchical chiral | hierarchical hexagon with re-entrant substructures | hierarchical hexagon with hexachiral substructures | hierarchical vertex-based hexagon | hierarchical kagome with triangular substructures |
+| curved hexagon | curved re-entrant hexagon | curved rhombus | curved rectangle | lines | dots | crosshatch |
+| checker | solid | empty | | | | |
 
 ### Import an existing 3D model
 
@@ -378,7 +453,12 @@ fraction of the running node. The tile cutting phase is one step, because it run
 
 Stencil nodes leave floating pieces (islands) as they are; the **Bridges** node joins them to the frame so the printed
 part is connected. With raised bridges, the first layer keeps the unbridged artwork and upper layers grow bridges into
-contact; this lets paint pass below. The strategy is set on the Bridges node, which can be used more than once in a graph.
+contact; this lets paint pass below. Z bridging can use a flat bridge at half height (Easy), a bridge that rises along
+its span from the first layer (Steps), or a fixed-height rectangular bridge with a triangular cap (Chamfered, 2 mm by
+default). Chamfered uses *Bridge height* for the rectangular base and adds a centered triangle half that height tall.
+The cap starts at the full bridge-width perimeter and narrows away from the build plate, including when the model is
+flipped. The complete profile is 1.5 times *Bridge height*.
+The strategy is set on the Bridges node, which can be used more than once in a graph.
 A stencil that still has islands is flagged "N islands remain" with an Add Bridges button. The one-shot command line
 adds the Bridges node itself and fails if islands remain. Projects saved by older versions get a Bridges node
 inserted after each stencil, carrying its old bridge settings.
@@ -395,7 +475,7 @@ Chain **Split volume → Add pads & mounting holes → Make screws, nuts & plate
 
 - **Split volume:** cuts the stencil into tiles no larger than *Largest tile width / height*, as evenly as possible, and joins them with glued connector rods in blind holes at the seams. *Seam clearance* removes a total gap width from each internal seam, split evenly between the two tiles: for example, 0.3 mm removes 0.15 mm from each face. It defaults to 0 for the existing flush fit; 0.2-0.4 mm is a reasonable starting point to tune for your printer and material. The lowest pocket starts 0.8 mm above the build plate (a single row sits there), and a pocket is only placed where the material under it is solid right down to the plate. Connector pockets keep their full depth into each tile, and the included rods extend across the gap while preserving glue room. The CLI equivalent is `--seam-clearance`. *Seam angle* (`--seam-angle`, 0-60°, default 0) tilts every seam face from vertical so the tiles are cut by a sloped plane (a bevel) instead of at 90°. All seams lean the same way about the middle of the plate thickness; connector rods stay horizontal and their pockets are lengthened to cover the slope, and the clearance is measured across the face; the Pads node keeps pads and screw bosses that much further from the seams. When *Bridge islands* is off, tiles that still hold loose pieces are flagged in the node's badge, with a pointer to Bridge fragments and Remove fragments. A seam may move up to *Seam may move up to* mm to cross more material. Where no connector fits, *Add material* puts a block at the seam (it interrupts the artwork there). Pieces a cut leaves hanging are reported; a Bridges node after it joins them (width, count, raised and Z-bridging options). Pieces of 4 mm or less that cannot be held are dropped and counted in the node's badge. Every tile is checked watertight and in one piece.
 - **Remove fragments:** takes the parts of a Split volume node and, in every tile, finds the solids that are not connected to each other and keeps only the *Fragments to keep per tile* biggest ones by volume (default 1); the rest are removed. Tiles already within that number, connector rods and other files pass through unchanged, and every cleaned tile is checked watertight. The report lists the pieces and volume removed per tile, and the islands still left (pieces apart from each tile's biggest) with a pointer to Bridges; a Bridges report upstream is refreshed to match. With *Only remove floating fragments* on, a piece that touches the build plate (has a face on the tile's lowest plane) is kept however small, and only pieces floating above it are removed. Put it after Split volume and before Add pads & mounting holes.
-- **Bridges:** takes a solid or parts. Every separate piece (island) is bridged to the biggest piece on the stencil's top layer, with the node's bridge width, bridges per island, spacing, raised bridges and Z bridging. A solid in gives the bridged solid plus the same plate as one part; parts in (for example from Split volume) bridge each tile and keep out of the connector pockets. Islands that cannot be bridged (no top face, or blocked by a pocket) are left and flagged in the report. It can be used more than once in a graph. Use it instead of Remove fragments when the pieces should stay. After a Split volume with a *Seam bevel angle*, each tile's bridges are cut to the leaning seam faces, so they end flush with the bevel and never poke into the neighbouring tile. Bridges placed *before* the split are cut by the seam like the rest of the artwork: a bridge that crosses a seam is severed, and the pieces it leaves are islands again, so put a Bridges node after Split volume as well (it is the one that makes every tile a single piece). Bridging only before, only after, or both all work.
+- **Bridges:** takes a solid or parts. Every separate piece (island) is bridged to the biggest piece on the stencil's top layer, with the node's bridge width, bridges per island, spacing, raised bridges and Z bridging. Chamfered mode keeps the rectangular base level across its span; *Bridge height* (2 mm by default) sets that base's height. A centered triangular cap, half as tall as the base, starts at its full-width perimeter and narrows away from the build plate, including when the model is flipped, so the total profile height is 1.5 times *Bridge height*. A solid in gives the bridged solid plus the same plate as one part; parts in (for example from Split volume) bridge each tile and keep out of the connector pockets. Islands that cannot be bridged (no top face, or blocked by a pocket) are left and flagged in the report. It can be used more than once in a graph. Use it instead of Remove fragments when the pieces should stay. After a Split volume with a *Seam bevel angle*, each tile's bridges are cut to the leaning seam faces, so they end flush with the bevel and never poke into the neighbouring tile. Bridges placed *before* the split are cut by the seam like the rest of the artwork: a bridge that crosses a seam is severed, and the pieces it leaves are islands again, so put a Bridges node after Split volume as well (it is the one that makes every tile a single piece). Bridging only before, only after, or both all work.
 - **Add pads & mounting holes:** takes the Tiles output. Pads go on the corners of the margin band and, on edges longer than *Add pads along edges longer than*, evenly between; through-holes follow every *Hole every* mm. On unflipped plates, each mounting hole has a centered, chamfered boss rising from the plate to support its base; its height follows *Pad & mounting height*, and its flared footprint stays within the margin and tile. Under every mounting hole (flipped or not) a solid column always fills down to the build plate, even where the artwork has an opening there. The through-hole remains open. Anything that would hit a seam or a connector slides along its edge until it is clear. *Joiner holes* adds a pair of holes either side of each seam that crosses the frame (widened automatically to clear the connectors) and the node then also writes `joiner_<screw>.stl` (two holes, centred on the two mounting holes either side of a seam; print one per seam crossing) and `extender_<screw>.stl` (four holes, a second row *Extender plate: distance between the two rows of holes* further out). They are as thick as the pads are high, with the mounting holes' clearance and thread. The margin must be at least the pad thread plus 4 mm.
 - **Border slabs:** takes the Add pads & mounting holes output (needs a margin above zero and a mounting hole screw) and puts a border of blank slabs around the assembled plate: *Border width* wide, as thick as the plate, cut into slabs no longer than *Longest slab*, plus a corner slab at each corner. *Number of rings* (default 1) wraps further borders, each around the one inside it. Slabs are butt-jointed to the plate and to each other with joiner plates (`ring_joiner_<screw>.stl`, one per joint, turned for vertical seams; `ring_joiner_square_<screw>.stl` is a square plate with four holes for a stronger seam, two screws each side) screwed through holes that mirror the plate's own mounting holes (same screw as the Pads node). The plate's holes along its edge are used by the joints and no longer fix it to a wall; for further rings the matching holes are added to the ring inside (*Hole every* mm). Each slab is numbered by a pocket in its top face (*Number the slabs*, *Number size*, and *Pocket depth*, which is the plate's layer height when 0), numbering the inner ring first and corners first, clear of the screw holes. *Gap between parts* (0 by default, up to 1 mm) leaves a small space between the slabs and between the slabs and the plate, for printers whose parts come out slightly big: each slab gives up half of it on every side, the screw holes do not move. A slab seam never runs through a screw hole, and a hole that would fall between two slabs is an error. *Add a bolt and a nut* (on by default) also writes `ring_bolt_<screw>x<length>.stl` and `ring_nut_<screw>.stl`: a hex-head bolt with a real thread, as long as joiner + plate + nut by default (*Bolt length* overrides it), and a hex nut. Two of each are needed per joiner plate (the report gives the counts). The bolt is printed with no clearance; the plate holes get the Pads node's clearance and the nut gets *Nut thread clearance* (0.2 mm radial by default): raise it if the nut will not turn, lower it if it is sloppy. Print bolts head down and nuts flat. *Mounting holes along the outer edge* adds wall holes to the outermost ring. A slab left without a screw hole is an error.
 - **Make screws, nuts & plates:** bolt, nut and the connector fit-test strip. The bolt tip narrows (*Bolt tip taper*, 1 mm of radius by default, 0 = plain end) over the last *Bolt tip taper length* thread pitches (1 by default, up to 4), so it finds the hole; the Border slabs bolt has the same two settings. Connect it after Add pads & mounting holes and it also prints a joiner and an extender plate sized for the mounting screw, to bridge the seams over the frame. The *Hand-sized plate* group always adds a plate you size by hand (untick *Make the hand-sized plates* to skip it), `joiner_plate_<screw>_<distance>mm.stl`: two holes (plain clearance holes, 0.4 mm diametral by default like the mounting holes, or real threads with *Threaded holes*) *Distance between hole centres* apart, with the chosen *Plate thickness* and *Padding* round the holes and rounded ends, plus a four-hole version (`joiner_plate_4holes_…`) whose second row is the *Extender plate: distance between the two rows of holes* further out.
@@ -412,7 +492,7 @@ Chain **Tile plan → Stencil (or Vector stencil) → Pads → Screws**. The mas
 - **Stencil / Vector stencil with *tiles* connected:** runs once per tile, so every tile is cut from its own outline; put a **Bridges** node after it to make every tile island-free. The plate width and margin come from the layout (the stencil's own width and margin are ignored). A layout made from a mask works with Stencil, one made from shapes with Vector stencil. The *parts* output feeds Pads and Screws unchanged. Connector holes are drilled per tile and each tile is checked watertight. Tiles with loose pieces are reported, and a Bridges node after the stencil joins them.
 - **Seam may move:** each inner seam may shift up to this many mm off the even grid, to wherever the pockets that then fit cover the least paint. Tiles never grow past the largest size, so a plate that divides exactly has no room to move. Pockets at the plate edge sit in the margin band, where they cost no artwork.
 - **Cost preview:** blocks that cover paint are drawn orange in the layout preview, and the Tile plan node's badge and the workbench footer show the mm² of paint under blocks and its share of the artwork (a warning above 5%), so you can compare layouts before running the stencil.
-- **Trade-offs:** blocks cost some artwork (the badge shows the mm² of paint under blocks), and neighbouring tiles bridge independently, so a bridge may differ across a seam. The Tiles badge also reports how many mm of seam have material on both sides at heights more than a layer apart (a bridge ramp meeting a tile at full height), so you can compare layouts. A tile that needs it falls back to sideways bridges (shown in the badge). It is also faster than tiling afterwards (about 5–7 s versus 17–19 s on the sandbox projects). The older Tiles node remains for comparison.
+- **Trade-offs:** blocks cost some artwork (the badge shows the mm² of paint under blocks), and neighbouring tiles bridge independently, so a bridge may differ across a seam. The Tiles badge also reports how many mm of seam have material on both sides at heights more than a layer apart (a bridge meeting a tile at full height), so you can compare layouts. A tile that needs it falls back to sideways bridges (shown in the badge). It is also faster than tiling afterwards (about 5–7 s versus 17–19 s on the sandbox projects). The older Tiles node remains for comparison.
 
 - **Report panel** (toolbar → *Report*): the print-readiness verdict for the whole graph (`ready`, `check` or `blocked`), every finding with the node it came from (click one to select the node), and the time each node took (or *cached*). The same checks run in the CLI with `--report`; they live in `web/src/badges.ts` and `crates/stencil-core/src/report.rs` and must be changed together.
 - **Problem highlight and counts**: a node with an error finding gets a red outline, one with only warnings an amber one, and the *Report* button shows the totals (`✖` errors, `▲` warnings). A node whose result is being recomputed has a dashed outline.

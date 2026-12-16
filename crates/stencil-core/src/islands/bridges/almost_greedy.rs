@@ -78,7 +78,7 @@ fn candidates(
     result
 }
 
-fn target_mask(planner: &Planner<'_>, bridge: usize) -> Vec<bool> {
+pub(super) fn target_mask(planner: &Planner<'_>, bridge: usize) -> Vec<bool> {
     let mut mask = vec![false; planner.w * planner.h];
     for &i in &planner.footprints[bridge] {
         let (x, y) = (i % planner.w, i / planner.w);
@@ -92,7 +92,7 @@ fn target_mask(planner: &Planner<'_>, bridge: usize) -> Vec<bool> {
 }
 
 // Splitting the graph edge preserves shared bottlenecks when branches land on a bridge.
-fn junction(
+pub(super) fn junction(
     planner: &mut Planner<'_>,
     knots: &mut Vec<(f64, usize)>,
     t: f64,

@@ -41,12 +41,15 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) bridge_spread: bool,
     /// Bridge spacing strategy; --bridge-spread is the legacy shortcut for spread
-    #[arg(long, value_parser = ["closest", "spread", "aligned", "almost greedy"], conflicts_with = "bridge_spread")]
+    #[arg(long, value_parser = ["closest", "spread", "aligned", "almost greedy", "local graph", "tile spans"], conflicts_with = "bridge_spread")]
     pub(crate) bridge_spacing: Option<String>,
+    /// Local graph search passes (1-4; default 1)
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=4))]
+    pub(crate) local_graph_passes: Option<u8>,
     /// Minimum attachment-position angle, or line-axis angle for line strategies (default 45); implies spread unless spacing is set
     #[arg(long)]
     pub(crate) bridge_min_angle: Option<f64>,
-    /// With spread or line strategies: longest gap as a multiple of the shortest link (1-16, default 4)
+    /// With spread, local graph, line strategies or tile-span repairs: longest gap as a multiple of the shortest link (1-16, default 4)
     #[arg(long)]
     pub(crate) bridge_max_length: Option<f64>,
     /// Widen any strip of material thinner than this (mm); 0 is off
@@ -66,9 +69,12 @@ pub(crate) struct Args {
     /// Bridges rise layer by layer so the first layer keeps every island
     #[arg(long)]
     pub(crate) raised_bridges: bool,
-    /// With --raised-bridges: 'steps' or 'easy'
-    #[arg(long, value_parser = ["steps", "easy"])]
+    /// With --raised-bridges: 'steps', 'easy' or 'chamfered'
+    #[arg(long, value_parser = ["steps", "easy", "chamfered", "ramp"])]
     pub(crate) z_bridging: Option<String>,
+    /// Height of chamfered bridges in mm (default 2)
+    #[arg(long, alias = "z-bridge-height")]
+    pub(crate) bridge_height: Option<f64>,
     #[arg(long)]
     pub(crate) extra_top_layers: Option<f64>,
     /// Print upside down (180 degrees about Y)

@@ -99,7 +99,7 @@ fn bridge_piece(
         });
     }
     let (ml, mh) = m.bounds();
-    let cell = cell_mm(bp.bridge_mm, [mh[0] - ml[0], mh[1] - ml[1]]);
+    let cell = cell_mm(bp.bridge_mm, [mh[0] - ml[0], mh[1] - ml[1]], bp.spacing);
     progress::step("preparing tile edges and connector clearance", 0.06);
     let avoid: Vec<([f64; 3], [f64; 3])> = pockets
         .iter()
@@ -143,7 +143,7 @@ fn bridge_piece(
     if let Some(b) = initial {
         progress::step("clipping bridges", 0.51);
         let mut b = b.intersect(&clip)?;
-        if bp.min_contact_mm > 0.0 {
+        if bp.min_contact_mm > 0.0 && bp.spacing != BridgeSpacing::TileSpans {
             progress::step("checking contact strength", 0.53);
             let mut quality = contact::measure(&original, &b, bp.layer_height);
             let mut attempted = vec![bp.contact_cells(cell)];
@@ -221,6 +221,11 @@ fn bridge_piece(
     let attachments = contact::attachments(&original, &added, plane, bp.layer_height, bp.flip);
     contacts.counts = attachments.counts;
     contacts.routes = attachments.routes;
+    if bp.spacing == BridgeSpacing::TileSpans {
+        for (_, routes) in &mut contacts.routes {
+            *routes = (*routes).min(1);
+        }
+    }
     progress::step(
         &format!("complete; {} islands remain", after.saturating_sub(1)),
         1.0,
@@ -241,6 +246,8 @@ fn bridge_params(p: &P, top: f64, layer: f64, thickness: f64, flip: bool) -> Bri
         per_island: p.f("bridges_per_island") as usize,
         raised: p.b("raised_bridges"),
         easy: p.s("z_bridging") == "easy",
+        chamfered: p.s("z_bridging") == "chamfered",
+        bridge_height_mm: p.f("bridge_height_mm"),
         base_layers: ((if thickness > 0.0 { thickness } else { top }) / layer).round() as u32,
         layer_height: layer,
         plate_top: top,
@@ -248,12 +255,14 @@ fn bridge_params(p: &P, top: f64, layer: f64, thickness: f64, flip: bool) -> Bri
         min_angle_deg: p.f("bridge_min_angle_deg"),
         spacing: match p.s("bridge_spacing") {
             "almost greedy" => BridgeSpacing::AlmostGreedy,
+            "local graph" => BridgeSpacing::LocalGraph,
+            "tile spans" => BridgeSpacing::TileSpans,
             "aligned" => BridgeSpacing::Aligned,
             "spread" => BridgeSpacing::Spread,
             _ => BridgeSpacing::Closest,
         },
         max_length: p.f("bridge_max_length"),
-        passes: 3,
+        passes: p.f("local_graph_passes") as usize,
     }
 }
 
@@ -271,6 +280,12 @@ fn contact_report(contacts: &contact::Contacts, target: f64, requested: usize) -
 }
 
 fn count_warning(contacts: &contact::Contacts, bp: &BridgeParams) -> Vec<String> {
+    if bp.spacing == BridgeSpacing::TileSpans && bp.per_island > 1 {
+        return contacts.routes.iter().filter(|(_, count)| *count < bp.per_island).map(|&(island, count)| {
+            format!("Island {}: {count} of {} independent bridge routes verified; tile spans conservatively verifies at most one route through intersecting strips",
+                island + 1, bp.per_island)
+        }).collect();
+    }
     let angle = if matches!(
         bp.spacing,
         BridgeSpacing::Aligned | BridgeSpacing::AlmostGreedy
@@ -304,7 +319,7 @@ fn warning(left_over: usize, dropped: usize) -> Vec<String> {
     let mut out = vec![];
     if left_over > 0 {
         out.push(format!(
-            "{left_over} island{} could not be bridged: they are smaller than a bridge cell, or the only way across runs along a tile side or through a connector pocket",
+            "{left_over} island{} could not be bridged: the search may have missed a connection, or bridge size, tile edges or connector pockets may prevent one",
             if left_over > 1 { "s" } else { "" }
         ));
     }
@@ -570,6 +585,7 @@ mod tests {
             BridgeSpacing::Closest,
             BridgeSpacing::Spread,
             BridgeSpacing::Aligned,
+            BridgeSpacing::LocalGraph,
         ] {
             for flip in [false, true] {
                 for easy in [false, true] {
@@ -610,8 +626,47 @@ mod tests {
     }
 
     #[test]
+    fn tile_spans_join_nested_islands_and_report_routes_conservatively() {
+        let bp = BridgeParams {
+            bridge_mm: 2.0,
+            per_island: 2,
+            min_angle_deg: 45.0,
+            spacing: BridgeSpacing::TileSpans,
+            plate_top: 5.0,
+            base_layers: 25,
+            ..Default::default()
+        };
+        let out = bridge_piece(nested(), [0.0; 2], &[], None, &bp).unwrap();
+        assert_eq!(out.after, 1);
+        assert!(out.mesh.is_watertight());
+        assert!(out.contacts.routes.iter().all(|&(_, routes)| routes == 1));
+        assert!(count_warning(&out.contacts, &bp)
+            .iter()
+            .any(|warning| warning.contains("conservatively verifies")));
+    }
+
+    #[test]
+    fn tile_spans_use_short_repairs_when_pockets_block_every_full_span() {
+        let mut m = Mesh::cuboid([0.0, 0.0, 0.0], [10.0, 30.0, 5.0]);
+        m.append(&Mesh::cuboid([20.0, 10.0, 0.0], [25.0, 20.0, 5.0]));
+        m.append(&Mesh::cuboid([50.0, 10.0, 0.0], [55.0, 20.0, 5.0]));
+        let bp = BridgeParams {
+            bridge_mm: 2.0,
+            per_island: 1,
+            min_angle_deg: 45.0,
+            spacing: BridgeSpacing::TileSpans,
+            plate_top: 5.0,
+            base_layers: 25,
+            ..Default::default()
+        };
+        let out = bridge_piece(m, [0.0; 2], &[[30.0, 0.0, 32.0, 30.0]], None, &bp).unwrap();
+        assert_eq!(out.after, 2);
+        assert!(out.mesh.is_watertight());
+    }
+
+    #[test]
     fn unmet_counts_are_reported_in_all_modes() {
-        for spacing in ["closest", "spread", "aligned"] {
+        for spacing in ["closest", "spread", "aligned", "local graph"] {
             let p = run(
                 &{
                     let mut m = Mesh::cuboid([0.0; 3], [80.0, 80.0, 5.0])
@@ -668,7 +723,14 @@ mod tests {
 
     #[test]
     fn every_spacing_mode_keeps_the_configured_angle() {
-        for spacing in ["closest", "spread", "aligned", "almost greedy"] {
+        for spacing in [
+            "closest",
+            "spread",
+            "aligned",
+            "almost greedy",
+            "local graph",
+            "tile spans",
+        ] {
             let p = P(serde_json::from_value(json!({
                 "bridge_spacing": spacing, "bridge_min_angle_deg": 65.0,
             }))
@@ -679,12 +741,27 @@ mod tests {
                 bp.spacing,
                 match spacing {
                     "almost greedy" => BridgeSpacing::AlmostGreedy,
+                    "local graph" => BridgeSpacing::LocalGraph,
+                    "tile spans" => BridgeSpacing::TileSpans,
                     "aligned" => BridgeSpacing::Aligned,
                     "spread" => BridgeSpacing::Spread,
                     _ => BridgeSpacing::Closest,
                 }
             );
         }
+    }
+
+    #[test]
+    fn chamfered_z_bridging_uses_the_configured_bridge_height() {
+        let p = P(serde_json::from_value(json!({
+            "z_bridging": "chamfered",
+            "bridge_height_mm": 2.4,
+        }))
+        .unwrap());
+        let bp = bridge_params(&p, 5.0, 0.2, 5.0, false);
+        assert!(!bp.easy);
+        assert!(bp.chamfered);
+        assert_eq!(bp.bridge_height_mm, 2.4);
     }
 
     #[test]
@@ -835,6 +912,28 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("stencil_r1c1.stl:"));
+    }
+
+    #[test]
+    fn local_graph_checks_contacts_after_meshing() {
+        let mut m = Mesh::cuboid([0.0; 3], [30.0, 30.0, 5.0]);
+        m.append(&Mesh::cuboid([50.0, 5.0, 0.0], [60.0, 25.0, 5.0]));
+        let bp = BridgeParams {
+            spacing: BridgeSpacing::LocalGraph,
+            bridge_mm: 2.0,
+            min_contact_mm: 3.0,
+            raised: true,
+            easy: true,
+            base_layers: 25,
+            layer_height: 0.2,
+            plate_top: 5.0,
+            ..Default::default()
+        };
+        let out = bridge_piece(m, [0.0; 2], &[], None, &bp).unwrap();
+        assert_eq!(out.after, 1);
+        assert!(out.mesh.is_watertight());
+        assert!(!out.contacts.widths.is_empty());
+        assert_eq!(out.contacts.weak(3.0), 0);
     }
 
     #[test]

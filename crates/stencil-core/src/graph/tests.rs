@@ -28,6 +28,120 @@ fn test_png() -> Vec<u8> {
 }
 
 #[test]
+fn source_resolution_percent_preserves_legacy_and_full_image_size() {
+    let mut e = Engine::new();
+    let image = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4001" height="100"><rect width="4001" height="100"/></svg>"#.to_vec();
+    let id = e.add_image(image).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut graph = json!({
+        "nodes": [{"id": "s", "type": "source", "params": {"image_id": id, "resolution": 120}}],
+        "edges": []
+    });
+    for (percent, expected) in [
+        (0, (120, 3)),
+        (1, (40, 1)),
+        (50, (2001, 50)),
+        (100, (4001, 100)),
+    ] {
+        graph["nodes"][0]["params"]["resolution_percent"] = json!(percent);
+        let result = e.run(&graph, None, &|| 0.0);
+        assert_eq!(result["nodes"]["s"]["state"], "done", "{result}");
+        let key = result["nodes"]["s"]["key"].as_str().unwrap();
+        let Some(Value::Image(image)) = e.value(key, "image") else {
+            panic!("missing image")
+        };
+        assert_eq!((image.w, image.h), expected);
+        let info = e.image_info(&id, expected.0 as u32).unwrap();
+        assert_eq!(info["working"], json!([expected.0, expected.1]));
+    }
+}
+
+#[test]
+fn reduced_colours_can_be_cleaned_before_tone_patterns() {
+    let mut e = Engine::new();
+    let id = e.add_image(test_png()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let graph = json!({
+        "nodes": [
+            {"id": "s", "type": "source", "params": {"image_id": id, "resolution": 120}},
+            {"id": "r", "type": "reduce", "params": {"colours": 3, "edge_smooth": 1.0, "edge_sensitivity": 30}},
+            {"id": "c", "type": "clean_colours", "params": {"min_area": 5}},
+            {"id": "t", "type": "tone_patterns", "params": {}}
+        ],
+        "edges": [
+            {"from": ["s", "image"], "to": ["r", "image"]},
+            {"from": ["r", "image"], "to": ["c", "image"]},
+            {"from": ["c", "image"], "to": ["t", "image"]}
+        ]
+    });
+    let result = e.run(&graph, None, &|| 0.0);
+    assert_eq!(result["nodes"]["t"]["state"], "done", "{result}");
+}
+
+#[test]
+fn tone_patterns_default_and_override_extreme_colours() {
+    let mut e = Engine::new();
+    let id = e.add_image(test_png()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut graph = json!({
+        "nodes": [
+            {"id": "s", "type": "source", "params": {"image_id": id, "resolution": 120}},
+            {"id": "t", "type": "tone_patterns", "params": {}}
+        ],
+        "edges": [{"from": ["s", "image"], "to": ["t", "image"]}]
+    });
+    let result = e.run(&graph, None, &|| 0.0);
+    assert_eq!(result["nodes"]["t"]["state"], "done", "{result}");
+    let key = result["nodes"]["t"]["key"].as_str().unwrap();
+    let Some(Value::Mask(default)) = e.value(key, "mask") else { panic!("missing mask") };
+    assert!(default.paint[60 * 120 + 95]);
+    assert!(!default.paint[0]);
+
+    graph["nodes"][1]["params"]["lattice_invert_1"] = json!(true);
+    let result = e.run(&graph, None, &|| 0.0);
+    let key = result["nodes"]["t"]["key"].as_str().unwrap();
+    let Some(Value::Mask(inverted)) = e.value(key, "mask") else { panic!("missing mask") };
+    assert!(!inverted.paint[60 * 120 + 95]);
+    assert!(!inverted.paint[0]);
+    let Some(Value::Layout(palette)) = e.value(key, "palette") else { panic!("missing palette") };
+    assert_eq!(palette["colours"], json!([[0, 0, 0], [255, 255, 255]]));
+
+    graph["nodes"][1]["params"] = json!({
+        "lattice_kind_1": "empty",
+        "lattice_kind_2": "solid"
+    });
+    let result = e.run(&graph, None, &|| 0.0);
+    assert_eq!(result["nodes"]["t"]["state"], "done", "{result}");
+    let key = result["nodes"]["t"]["key"].as_str().unwrap();
+    let Some(Value::Mask(lattices)) = e.value(key, "mask") else { panic!("missing mask") };
+    assert!(!lattices.paint[60 * 120 + 95]);
+    assert!(lattices.paint[0]);
+}
+
+#[test]
+fn legacy_tone_settings_migrate_to_numbered_colours() {
+    let graph = json!({
+        "nodes": [
+            {"id": "old", "type": "tone_patterns", "params": {"kind_1": "dots", "spacing_1": 3.0, "cover_1": 40}},
+            {"id": "classic", "type": "tone_patterns", "params": {"tone_mode": "classic", "kind": "crosshatch"}},
+            {"id": "lattice", "type": "tone_patterns", "params": {"tone_mode": "lattices", "kind_1": "dots", "lattice_kind_2": "hexagon"}}
+        ],
+        "edges": []
+    });
+    let migrated = migrate::migrate(&graph);
+    assert_eq!(migrated["nodes"][0]["params"], json!({"lattice_kind_2": "dots", "lattice_spacing_2": 3.0, "lattice_cover_2": 40}));
+    assert_eq!(migrated["nodes"][1]["params"], json!({"lattice_default": "crosshatch"}));
+    assert_eq!(migrated["nodes"][2]["params"], json!({"lattice_kind_2": "hexagon"}));
+    assert_eq!(migrate::migrate(&migrated), migrated);
+}
+
+#[test]
 fn cut_sheet_exports_nominal_or_compensated_paths() {
     let mut e = Engine::new();
     let id = e.add_image(test_png()).unwrap()["id"]

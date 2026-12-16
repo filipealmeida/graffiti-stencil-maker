@@ -68,7 +68,7 @@ export default function Inspector() {
       <Presets key={node.id} node={node} />
       {run?.state === 'error' && !isModel && <div className="err">{run.error}</div>}
       <ParamForm node={node} type={t} layers={layers} before={isModel ? undefined : actions} />
-      {fileInput && <ImageInfoPanel imageId={String(node.data.params.image_id)} resolution={Number(node.data.params.resolution ?? 1000)} />}
+      {fileInput && <ImageInfoPanel nodeId={node.id} imageId={String(node.data.params.image_id)} resolution={Number(node.data.params.resolution ?? 1000)} percent={Number(node.data.params.resolution_percent ?? 0)} />}
       {isModel && <details className="mesh-details"><summary>Object information</summary>
         <MeshProperties node={node} info={model.displayInfo} error={model.error} updating={!model.snapshot} />
         {run?.state === 'error' && <p className="err">{run.error}</p>}

@@ -105,7 +105,8 @@ impl Engine {
             .uploads
             .get(id)
             .ok_or("the image is no longer loaded")?;
-        crate::imageinfo::describe(bytes, resolution.clamp(20, 4000))
+        let (width, height) = crate::svg::size(bytes)?;
+        crate::imageinfo::describe(bytes, resolution.clamp(1, width.max(height).max(4000)))
     }
 
     pub fn has_image(&self, id: &str) -> bool {

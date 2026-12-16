@@ -4,9 +4,10 @@ use super::super::catalogue::split_outputs;
 use super::super::types::Outputs;
 use super::super::{Engine, Mask, RgbImage, Value, P};
 use crate::{
-    colour::{self, Pattern, Tone, ToneParams},
+    colour::{self, LatticeParams, LatticeTone},
     otsu,
 };
+use serde_json::json;
 use std::{collections::HashMap, rc::Rc};
 
 pub(in crate::graph) fn run_source(
@@ -22,7 +23,14 @@ pub(in crate::graph) fn run_source(
         .uploads
         .get(id)
         .ok_or("the image is no longer loaded: drop it again")?;
-    let rgb = crate::decode::decode_rgb(bytes, p.f("resolution") as u32)?;
+    let percent = p.f("resolution_percent");
+    let resolution = if percent > 0.0 {
+        let (w, h) = crate::svg::size(bytes)?;
+        ((w.max(h) as f64 * percent / 100.0).round() as u32).max(1)
+    } else {
+        p.f("resolution") as u32
+    };
+    let rgb = crate::decode::decode_rgb(bytes, resolution)?;
     Ok(vec![("image", Value::Image(Rc::new(rgb)))])
 }
 
@@ -254,12 +262,23 @@ pub(in crate::graph) fn run_reduce(
     i: &HashMap<String, Value>,
     p: &P,
 ) -> Result<Outputs, String> {
-    let r = colour::reduce(
+    let r = colour::reduce_with_smoothing(
         input_image(i)?,
         p.f("colours") as usize,
         p.f("smooth") as f32,
+        p.f("edge_smooth") as f32,
+        p.f("edge_sensitivity") as f32,
     );
     Ok(vec![("image", Value::Image(Rc::new(r)))])
+}
+
+pub(in crate::graph) fn run_clean_colours(
+    _: &Engine,
+    i: &HashMap<String, Value>,
+    p: &P,
+) -> Result<Outputs, String> {
+    let image = colour::clean_colour_regions(input_image(i)?, p.f("min_area") as usize)?;
+    Ok(vec![("image", Value::Image(Rc::new(image)))])
 }
 
 pub(in crate::graph) fn run_split(
@@ -289,26 +308,29 @@ pub(in crate::graph) fn run_tones(
     i: &HashMap<String, Value>,
     p: &P,
 ) -> Result<Outputs, String> {
-    let tones = (1..=colour::MAX_RUNGS)
-        .map(|k| Tone {
-            kind: Pattern::parse(p.s(&format!("kind_{k}"))),
-            spacing_mm: p.f(&format!("spacing_{k}")),
-            cover_pct: p.f(&format!("cover_{k}")),
+    let tones = (1..=colour::MAX_RUNGS + 2)
+        .map(|k| LatticeTone {
+            kind: p.s(&format!("lattice_kind_{k}")).to_string(),
+            spacing_mm: p.f(&format!("lattice_spacing_{k}")),
+            cover_pct: p.f(&format!("lattice_cover_{k}")),
+            angle: p.f(&format!("lattice_angle_{k}")),
+            invert: p.b(&format!("lattice_invert_{k}")),
         })
         .collect();
-    let t = colour::tone_patterns(
+    let result = colour::lattice_patterns(
         input_image(i)?,
-        &ToneParams {
+        &LatticeParams {
             plate_width_mm: p.f("plate_width_mm"),
             invert: p.b("invert"),
-            default_kind: Pattern::parse(p.s("kind")),
+            default_kind: p.s("lattice_default").to_string(),
             spacing_mm: p.f("spacing_mm"),
             angle: p.f("angle"),
             tones,
         },
     )?;
     Ok(vec![
-        ("mask", Value::Mask(Rc::new(t.mask))),
-        ("tones", Value::Image(Rc::new(t.tones))),
+        ("mask", Value::Mask(Rc::new(result.mask))),
+        ("tones", Value::Image(Rc::new(result.tones))),
+        ("palette", Value::Layout(Rc::new(json!({"colours": result.colours})))),
     ])
 }

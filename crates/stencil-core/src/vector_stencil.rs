@@ -17,7 +17,7 @@ mod tests;
 use repair::*;
 
 const UNITS_PER_MM: f64 = 10_000.0;
-/// Bridges shorter than this are one flat strip instead of a ramp of steps.
+/// Bridges shorter than this are one flat strip instead of steps along their span.
 const MIN_RAMP_MM: f64 = 0.15;
 
 fn area(poly: &[Pt]) -> f64 {
@@ -107,28 +107,74 @@ fn bridge_polygon(a: Pt, b: Pt, width: f64) -> Vec<Pt> {
     ]
 }
 
-/// The bridge cut across its length into steps. Each step starts one layer higher than the one before, from
-/// the island up to the plate; the two ends run on into the island and the plate. Every corner sits on a lattice
-/// of whole step vectors, so the sides of neighbouring steps are exactly collinear and the mesh stays watertight.
+/// Build spanwise steps, or layerwise sections for a top-anchored chamfered bridge.
 fn bridge_steps(
     a: Pt,
     b: Pt,
     width: f64,
     base_layers: usize,
-    easy: bool,
+    total_layers: usize,
+    mode: ZBridging,
+    bridge_height_mm: f64,
+    layer_height_mm: f64,
+    flip: bool,
 ) -> Vec<(u32, Vec<IntPoint<i32>>)> {
-    let whole = || {
-        vec![(
-            (base_layers / 2).max(1) as u32,
-            to_int(&bridge_polygon(a, b, width)),
-        )]
+    if mode == ZBridging::Chamfered {
+        let base_height_layers =
+            crate::bridge_height_layers(bridge_height_mm, layer_height_mm, total_layers as u32)
+                as usize;
+        let cap_layers =
+            crate::bridge_cap_layers(bridge_height_mm, layer_height_mm, total_layers as u32)
+                as usize;
+        let bottom_layer = total_layers.saturating_sub(base_height_layers + cap_layers);
+        let cap_start = bottom_layer + base_height_layers;
+        let profile_layer = |k: usize| {
+            if flip {
+                bottom_layer + total_layers - k
+            } else {
+                k
+            }
+        };
+        let mut sections = Vec::with_capacity(base_height_layers + cap_layers);
+        sections.extend((bottom_layer..cap_start).map(|k| {
+            (
+                profile_layer(k) as u32,
+                to_int(&bridge_polygon(a, b, width)),
+            )
+        }));
+        sections.extend((cap_start..total_layers).map(|k| {
+            let progress = (k - cap_start) as f64 / cap_layers as f64;
+            let section_width = (width * (1.0 - progress)).max(1.0 / UNITS_PER_MM);
+            (
+                profile_layer(k) as u32,
+                to_int(&bridge_polygon(a, b, section_width)),
+            )
+        }));
+        sections.sort_by_key(|(k, _)| *k);
+        return sections;
+    }
+    let start_layer = match mode {
+        ZBridging::Steps => 1,
+        ZBridging::Easy => (base_layers / 2).max(1),
+        ZBridging::Chamfered => unreachable!(),
+    };
+    let whole = |layer| vec![(layer as u32, to_int(&bridge_polygon(a, b, width)))];
+    let short_bridge_layer = match mode {
+        ZBridging::Steps | ZBridging::Easy => (base_layers / 2).max(1),
+        ZBridging::Chamfered => unreachable!(),
     };
     // An island hairline-close to the plate cannot hold a ramp: every step would be a few lattice units long, and
     // the stacked outlines pinch. A single strip does the job there.
-    if easy || distance_sq(a, b) < MIN_RAMP_MM * MIN_RAMP_MM {
-        return whole();
+    if mode == ZBridging::Easy {
+        return whole(start_layer);
     }
-    let n = (base_layers - 1) as i64;
+    if distance_sq(a, b) < MIN_RAMP_MM * MIN_RAMP_MM {
+        return whole(short_bridge_layer);
+    }
+    let n = (base_layers - start_layer) as i64;
+    if n <= 0 {
+        return whole(start_layer);
+    }
     let to_units = |p: Pt| {
         [
             (p[0] * UNITS_PER_MM).round() as i64,
@@ -142,7 +188,7 @@ fn bridge_steps(
     ];
     let step_len = (step[0] as f64).hypot(step[1] as f64);
     if step_len < 1.0 {
-        return whole();
+        return whole(short_bridge_layer);
     }
     let extra = (width * 0.55 * UNITS_PER_MM / step_len).ceil() as i64;
     let half = width * 0.5 * UNITS_PER_MM / step_len;
@@ -161,7 +207,7 @@ fn bridge_steps(
             let from = if j == 1 { -extra } else { j - 1 };
             let to = if j == n { n + extra } else { j };
             (
-                j as u32,
+                start_layer as u32 + j as u32 - 1,
                 vec![
                     corner(from, 1),
                     corner(to, 1),
@@ -630,7 +676,11 @@ fn build_once(
                     b,
                     p.bridge_mm,
                     base_layers,
-                    p.z_bridging == ZBridging::Easy,
+                    layers,
+                    p.z_bridging,
+                    p.bridge_height_mm,
+                    layer_height,
+                    p.flip,
                 ) {
                     steps.entry(k).or_default().push(poly);
                 }
@@ -641,6 +691,7 @@ fn build_once(
         // Each run is built from the plate and the strips themselves, never from the previous run, so that every
         // crossing is computed from the same two original segments in all of them.
         let mut cumulative: Vec<Vec<IntPoint<i32>>> = Vec::new();
+        let chamfered_profile = raised && p.z_bridging == ZBridging::Chamfered;
         let taper_layers = if flare_parts.is_empty() {
             0
         } else {
@@ -650,7 +701,11 @@ fn build_once(
         events.extend(1..=taper_layers);
         for k in events {
             if let Some(polys) = steps.get(&k) {
-                cumulative.extend(polys.iter().cloned());
+                if chamfered_profile {
+                    cumulative.clone_from(polys);
+                } else {
+                    cumulative.extend(polys.iter().cloned());
+                }
             }
             let fraction = if taper_layers > k {
                 (taper_layers - k) as f64 / taper_layers as f64

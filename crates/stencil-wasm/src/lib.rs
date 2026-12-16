@@ -168,6 +168,7 @@ pub fn make(
         } else {
             ZBridging::Steps
         },
+        bridge_height_mm: 2.0,
         extra_top_layers,
         flip,
         min_island_mm2,
@@ -195,7 +196,9 @@ pub fn make(
         "z_bridging": match p.z_bridging {
             ZBridging::Easy => "easy",
             ZBridging::Steps => "steps",
+            ZBridging::Chamfered => "chamfered",
         },
+        "bridge_height_mm": p.bridge_height_mm,
         "extra_top_layers": p.extra_top_layers,
         "flip": p.flip,
         "min_island_mm2": p.min_island_mm2,
@@ -280,12 +283,23 @@ fn params_from_options(options: &serde_json::Value) -> Result<Params, JsError> {
     }
     boolean!(invert);
     number!(layer_height_mm);
+    number!(bridge_height_mm);
+    if options.get("bridge_height_mm").is_none() {
+        if let Some(height) = options.get("z_bridge_height_mm").and_then(|v| v.as_f64()) {
+            params.bridge_height_mm = height;
+        }
+    }
     boolean!(raised_bridges);
     if let Some(value) = options.get("z_bridging") {
         params.z_bridging = match value.as_str() {
             Some("easy") => ZBridging::Easy,
             Some("steps") => ZBridging::Steps,
-            _ => return Err(JsError::new("z_bridging must be 'easy' or 'steps'")),
+            Some("chamfered" | "ramp") => ZBridging::Chamfered,
+            _ => {
+                return Err(JsError::new(
+                    "z_bridging must be 'easy', 'steps' or 'chamfered'",
+                ))
+            }
         };
     }
     integer!(extra_top_layers);

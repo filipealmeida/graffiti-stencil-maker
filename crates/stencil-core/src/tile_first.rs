@@ -727,6 +727,8 @@ fn cut_tile(
         per_island: p.bridges_per_island as usize,
         raised: p.raised_bridges,
         easy: p.z_bridging == crate::ZBridging::Easy,
+        chamfered: p.z_bridging == crate::ZBridging::Chamfered,
+        bridge_height_mm: p.bridge_height_mm,
         base_layers: (p.thickness_mm / layer).round() as u32,
         layer_height: layer,
         plate_top: top,

@@ -27,7 +27,7 @@ function png(): Buffer {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
 }
 
-async function open(page: Page, template: string | null = 'Simple') {
+async function open(page: Page, template: string | null = 'Simple', image = { name: 'disc.png', mimeType: 'image/png', buffer: png() }) {
   await page.addInitScript(() => {
     const w = window as any
     w.__workers = 0
@@ -38,7 +38,7 @@ async function open(page: Page, template: string | null = 'Simple') {
     Worker.prototype.postMessage = function (this: Worker, m: any, ...r: any[]) { if (m?.op === 'run') w.__runs++; return (post as any).call(this, m, ...r) }
   })
   await page.goto('/')
-  await page.setInputFiles('label.btn input[type=file] >> nth=0', { name: 'disc.png', mimeType: 'image/png', buffer: png() })
+  await page.setInputFiles('label.btn input[type=file] >> nth=0', image)
   if (template) {
     await expect(page.locator('.react-flow__node').first()).toBeVisible()
     await page.getByRole('button', { name: /Templates/ }).click()
@@ -83,6 +83,83 @@ test('a dropped image builds the Vector template by default', async ({ page }) =
   await expect(nodes.filter({ hasText: 'Trace' })).toBeVisible()
 })
 
+test('colour tones template cleans reduced colours before applying patterns', async ({ page }) => {
+  await open(page, 'Colour tones')
+  const clean = page.locator('.react-flow__node').filter({ hasText: 'Remove colour specks' })
+  await expect(clean).toBeVisible()
+  await clean.dblclick()
+  const preview = page.getByRole('dialog', { name: /Remove colour specks preview/ })
+  await expect(preview.getByRole('spinbutton', { name: 'Minimum region area' })).toHaveValue('20')
+})
+
+test('tone preview offers a visual lattice picker for each colour', async ({ page }) => {
+  await open(page, 'Colour tones')
+  await page.locator('.react-flow__node').filter({ hasText: 'Apply tone patterns' }).dblclick()
+  const preview = page.getByRole('dialog', { name: /Apply tone patterns preview/ })
+  const gallery = preview.getByRole('complementary', { name: 'Lattice patterns' })
+  await expect(gallery).toBeVisible()
+  await expect(gallery.locator('.lattice-option')).toHaveCount(59)
+  await gallery.getByLabel('Apply to').selectOption('2')
+  const hexagon = gallery.getByRole('button', { name: 'Apply hexagon to colour 2', exact: true })
+  await hexagon.click()
+  await expect(hexagon).toHaveAttribute('aria-pressed', 'true')
+  const colour2 = preview.locator('fieldset').filter({ has: page.getByText('Colour 2', { exact: true }) })
+  await expect(colour2.getByRole('combobox', { name: 'Type', exact: true })).toHaveValue('hexagon')
+  await expect(preview.getByLabel('Tone mode')).toHaveCount(0)
+  await expect(preview.locator('.bench-view .imgstage')).toBeVisible()
+  await expect.poll(() => preview.locator('.bench-params .panel-scroll').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  for (const kind of ['solid', 'empty', 'dots', 'lines', 'crosshatch', 'checker']) {
+    const option = gallery.getByRole('button', { name: `Apply ${kind} to colour 2`, exact: true })
+    await option.click()
+    await expect(option).toHaveAttribute('aria-pressed', 'true')
+    await expect(colour2.getByRole('combobox', { name: 'Type', exact: true })).toHaveValue(kind)
+  }
+  await gallery.getByRole('button', { name: 'Automatic' }).click()
+  await expect(colour2.getByRole('combobox', { name: 'Type', exact: true })).toHaveValue('auto')
+})
+
+test('tone colours stay dark-first and the input picture blends over the mask', async ({ page }) => {
+  await open(page, 'Colour tones')
+  await page.locator('.react-flow__node').filter({ hasText: 'Apply tone patterns' }).dblclick()
+  const preview = page.getByRole('dialog', { name: /Apply tone patterns preview/ })
+  const dark = preview.getByRole('group', { name: 'Colour 1', exact: true })
+  const light = preview.getByRole('group', { name: 'Colour 2', exact: true })
+  await expect(dark.locator('.tone-swatch')).toHaveCSS('background-color', 'rgb(0, 0, 0)')
+  await expect(light.locator('.tone-swatch')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(preview.getByRole('group', { name: 'Colour 3', exact: true })).toHaveCount(0)
+  await dark.getByRole('checkbox', { name: 'Invert pattern' }).check()
+  await settled(page)
+  await preview.getByRole('checkbox', { name: 'Invert', exact: true }).check()
+  await expect(dark.locator('.tone-swatch')).toHaveCSS('background-color', 'rgb(0, 0, 0)')
+  await expect(light.locator('.tone-swatch')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(light.getByRole('checkbox', { name: 'Invert pattern' })).toBeChecked()
+  await preview.getByRole('checkbox', { name: 'Invert', exact: true }).uncheck()
+  await page.waitForTimeout(500)
+  await settled(page)
+  await expect(dark.getByRole('checkbox', { name: 'Invert pattern' })).toBeChecked()
+
+  const slider = preview.getByRole('slider', { name: 'Input picture opacity' })
+  const canvas = preview.locator('.imgcanvas')
+  const image = () => canvas.evaluate((el: HTMLCanvasElement) => el.toDataURL())
+  const darkPixels = () => canvas.evaluate((el: HTMLCanvasElement) => {
+    const data = el.getContext('2d')!.getImageData(0, 0, el.width, el.height).data
+    let count = 0
+    for (let i = 0; i < data.length; i += 4) if (data[i + 3] && data[i] < 30 && data[i + 1] < 30 && data[i + 2] < 30) count++
+    return count
+  })
+  const blended = await image()
+  await slider.fill('0')
+  await expect.poll(image).not.toBe(blended)
+  const maskOnly = await image()
+  await expect.poll(darkPixels).toBe(0)
+  await slider.fill('1')
+  await expect.poll(image).not.toBe(maskOnly)
+  await expect.poll(darkPixels).toBeGreaterThan(0)
+  await expect(slider).toHaveAttribute('aria-valuetext', '100%')
+  await slider.fill('0')
+  await expect.poll(image).toBe(maskOnly)
+})
+
 const states = (page: Page) => page.locator('[title=done],[title=error],[title=running],[title=pending]').evaluateAll((l) => l.map((e) => e.getAttribute('title')))
 const settled = (page: Page) => expect.poll(async () => { const l = await states(page); return l.length > 0 && l.every((x) => x === 'done') }, { timeout: 60_000 }).toBe(true)
 const setSlider = (page: Page, v: number) =>
@@ -95,14 +172,32 @@ test('Aligned bridge spacing is the default and existing choices still run', asy
   await open(page)
   await page.locator('.react-flow__node').filter({ hasText: /^Bridges/ }).dispatchEvent('click')
   const spacing = page.locator('aside label.row').filter({ hasText: 'Bridge spacing' }).locator('select')
-  await expect(spacing.locator('option')).toHaveText(['closest', 'spread', 'aligned', 'almost greedy'])
+  await expect(spacing.locator('option')).toHaveText(['closest', 'spread', 'aligned', 'almost greedy', 'local graph', 'tile spans'])
   await expect(spacing).toHaveValue('aligned')
   await spacing.selectOption('spread')
   await settled(page)
   await expect(spacing).toHaveValue('spread')
+  await spacing.selectOption('local graph')
+  await settled(page)
+  await expect(spacing).toHaveValue('local graph')
+  const passes = page.getByRole('spinbutton', { name: 'Local graph passes' })
+  await expect(passes).toHaveValue('1')
+  await passes.fill('2')
+  await passes.blur()
+  await settled(page)
+  await expect(passes).toHaveValue('2')
+  await spacing.selectOption('tile spans')
+  await settled(page)
+  await expect(spacing).toHaveValue('tile spans')
   await spacing.selectOption('aligned')
   await settled(page)
   await expect(spacing).toHaveValue('aligned')
+  const zBridging = page.locator('aside label.row').filter({ hasText: 'Z bridging' }).locator('select')
+  await expect(zBridging.locator('option')).toHaveText(['easy', 'steps', 'chamfered'])
+  await zBridging.selectOption('chamfered')
+  await settled(page)
+  const bridgeHeight = page.getByRole('spinbutton', { name: 'Bridge height' })
+  await expect(bridgeHeight).toHaveValue('2')
   await expect(page.locator('aside')).toContainText('line axes')
 })
 
@@ -110,23 +205,23 @@ test('rapid edits settle into one finished run', async ({ page }) => {
   await open(page)
   await page.locator('.react-flow__node').first().dispatchEvent('click')
   const before = await page.evaluate(() => (window as any).__runs)
-  for (const v of [600, 700, 800, 900, 1000]) { await setSlider(page, v); await page.waitForTimeout(80) }
+  for (const v of [60, 70, 80, 90, 100]) { await setSlider(page, v); await page.waitForTimeout(80) }
   await settled(page)
   const runs = (await page.evaluate(() => (window as any).__runs)) - before
   expect(runs).toBeLessThanOrEqual(2)
-  await expect(page.locator('aside')).toContainText('1000')
+  await expect(page.locator('aside')).toContainText('100%')
 })
 
 test('a heavy node is abandoned by restarting the worker, and the next run still works', async ({ page }) => {
-  await open(page)
+  await open(page, 'Simple', { name: 'large.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1500"><circle cx="1000" cy="750" r="500"/></svg>') })
   await page.locator('.react-flow__node').first().dispatchEvent('click')
-  await setSlider(page, 2000)
+  await setSlider(page, 99)
   await expect(page.locator('[title=running]').first()).toBeVisible({ timeout: 30_000 })
   await expect.poll(() => page.locator('[title=running]').count()).toBeGreaterThan(0)
   await page.waitForTimeout(600)
   const workers = await page.evaluate(() => (window as any).__workers)
   const stillRunning = (await page.locator('[title=running]').count()) > 0
-  await setSlider(page, 130)
+  await setSlider(page, 13)
   await settled(page)
   // a node that already finished needs no respawn
   const after = await page.evaluate(() => (window as any).__workers)
@@ -138,12 +233,12 @@ test('undo returns to the previous value', async ({ page }) => {
   await open(page)
   await page.locator('.react-flow__node').first().dispatchEvent('click')
   await page.waitForTimeout(600) // let the starter graph become its own undo step
-  await setSlider(page, 700)
-  await expect(page.locator('aside')).toContainText('700')
+  await setSlider(page, 70)
+  await expect(page.locator('aside')).toContainText('70%')
   await page.waitForTimeout(600)
   await page.locator('header button[aria-label="Undo"]').click()
   await page.locator('.react-flow__node').first().dispatchEvent('click')
-  await expect(page.locator('aside input[type=range]').first()).not.toHaveValue('700')
+  await expect(page.locator('aside input[type=range]').first()).not.toHaveValue('70')
   await settled(page)
 })
 
@@ -632,7 +727,7 @@ async function openLayoutPreview(page: Page) {
   await page.locator('.menu button').filter({ hasText: 'Tiles first' }).click()
   await page.locator('.react-flow__node').filter({ hasText: 'Tile plan' }).first().dispatchEvent('dblclick')
   await expect(page.locator('.imgbar')).toContainText('drag a seam or block', { timeout: 80_000 })
-  const seam = page.locator('.bench').getByLabel('Seam may move up to', { exact: true })
+  const seam = page.locator('.bench').getByRole('spinbutton', { name: 'Seam may move up to', exact: true })
   await seam.fill('0')
   await seam.blur()
   await page.waitForTimeout(1200)
@@ -668,7 +763,7 @@ test('dragging a seam that would break the tile size limit snaps back and says w
 
 test('dragging a seam edits the layout, and Reset layout brings the automatic one back', async ({ page }) => {
   await openLayoutPreview(page)
-  const wide = page.locator('.bench').getByLabel('Largest tile width', { exact: true })
+  const wide = page.locator('.bench').getByRole('spinbutton', { name: 'Largest tile width', exact: true })
   await wide.fill('300')
   await wide.blur()
   await page.waitForTimeout(1200)
@@ -957,12 +1052,33 @@ test('the studio has no serious accessibility violations', async ({ page }) => {
 
 test('the Image node shows the picture properties', async ({ page }) => {
   await open(page, null)
-  await page.locator('.react-flow__node').filter({ hasText: 'disc' }).first().click()
+  await page.locator('.react-flow__node').filter({ hasText: 'disc' }).first().dispatchEvent('click')
   const panel = page.locator('aside.inspector').getByRole('region', { name: 'Image properties' })
   await expect(panel).toContainText('PNG')
   await expect(panel).toContainText('160 × 120 px')
   await expect(panel).toContainText('Working size')
   await expect(panel).toContainText('disc.png')
+  const slider = panel.getByRole('slider', { name: /Working resolution/ })
+  await expect(slider).toHaveAttribute('min', '1')
+  await expect(slider).toHaveAttribute('max', '100')
+  await expect(slider).toHaveValue('100')
+  await expect(panel).toContainText('160 × 120 px')
+  for (const [percent, dimensions] of [[50, '80 × 60 px'], [1, '2 × 2 px'], [100, '160 × 120 px']] as const) {
+    await slider.fill(String(percent))
+    await expect(panel).toContainText(`Working resolution${percent}%`)
+    await expect(panel).toContainText(`Working size${dimensions}`)
+  }
+  await slider.fill('50')
+  await page.locator('aside.inspector .node-actions input[type=file]').setInputFiles({
+    name: 'replacement.svg', mimeType: 'image/svg+xml',
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><rect width="400" height="100"/></svg>'),
+  })
+  await expect(panel).toContainText('replacement.svg')
+  await expect(panel).toContainText('Working size200 × 50 px')
+  await expect(slider).toHaveValue('50')
+  await page.locator('.react-flow__node').filter({ hasText: 'replacement.svg' }).first().dispatchEvent('dblclick')
+  const bench = page.getByRole('dialog').getByRole('region', { name: 'Image properties' })
+  await expect(bench.getByRole('slider', { name: /Working resolution/ })).toHaveValue('50')
 })
 
 test('the Split volume node is named so and Pads accepts "none" as a thread', async ({ page }) => {

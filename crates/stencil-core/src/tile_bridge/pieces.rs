@@ -151,6 +151,62 @@ impl Pieces {
         (0..self.count()).max_by(|&a, &b| self.areas[a].total_cmp(&self.areas[b]))
     }
 
+    /// Require positive-area overlap with piece outlines; bridge junctions use a separate footprint check.
+    pub(crate) fn bridge_lands(
+        &self,
+        ends: [usize; 2],
+        axis: [[f64; 2]; 2],
+        cell: f64,
+        width: f64,
+        end_width: f64,
+    ) -> bool {
+        let d = [axis[1][0] - axis[0][0], axis[1][1] - axis[0][1]];
+        let length = d[0].hypot(d[1]);
+        if length < 1e-9 {
+            return false;
+        }
+        let d = [d[0] / length, d[1] / length];
+        let normal = [-d[1], d[0]];
+        let inside = cell.min(length * 0.5);
+        for end in 0..2 {
+            if ends[end] == usize::MAX {
+                continue;
+            }
+            let sign = if end == 0 { 1.0 } else { -1.0 };
+            let point = |distance: f64, side: f64| {
+                let half = (end_width - distance.max(0.0)).max(width) * 0.5;
+                IntPoint::new(
+                    ((axis[end][0] + sign * d[0] * distance + side * normal[0] * half) * U).round()
+                        as i32,
+                    ((axis[end][1] + sign * d[1] * distance + side * normal[1] * half) * U).round()
+                        as i32,
+                )
+            };
+            let mut distances = vec![-cell, 0.0];
+            let flare = end_width - width;
+            if flare > 0.0 && flare < inside {
+                distances.push(flare);
+            }
+            distances.push(inside);
+            let strip = vec![distances
+                .iter()
+                .map(|&distance| point(distance, -1.0))
+                .chain(distances.iter().rev().map(|&distance| point(distance, 1.0)))
+                .collect::<Vec<_>>()];
+            if !self.shapes.get(ends[end]).is_some_and(|region| {
+                region.iter().any(|shape| {
+                    !shape
+                        .as_slice()
+                        .overlay(strip.as_slice(), OverlayRule::Intersect, FillRule::EvenOdd)
+                        .is_empty()
+                })
+            }) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Pieces painted by cell centre, numbered from 1; 0 is empty or too thin to hold anything. Different pieces
     /// never share a cell side, so a path on the grid cannot pass from one to another without crossing a gap.
     pub fn raster(&self, lo: [f64; 2], cell: f64, w: usize, h: usize) -> Vec<u32> {
@@ -225,6 +281,17 @@ impl Pieces {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bridge_landings_must_overlap_both_vector_pieces() {
+        let mut mesh = Mesh::cuboid([0.0, 0.0, 0.0], [4.0, 4.0, 1.0]);
+        mesh.append(&Mesh::cuboid([10.0, 0.0, 0.0], [14.0, 4.0, 1.0]));
+        let pieces = Pieces::new(&mesh, 1.0, false, 0.2);
+        assert!(pieces.bridge_lands([0, 1], [[4.0, 2.0], [10.0, 2.0]], 0.5, 0.4, 0.4));
+        assert!(!pieces.bridge_lands([0, 1], [[4.0, 4.8], [10.0, 4.8]], 0.5, 0.4, 0.4));
+        assert!(pieces.bridge_lands([0, 1], [[4.0, 4.8], [10.0, 4.8]], 0.5, 0.4, 2.0));
+        assert!(pieces.bridge_lands([0, usize::MAX], [[4.0, 2.0], [9.0, 9.0]], 0.5, 0.4, 0.4));
+    }
 
     #[test]
     fn a_strip_thinner_than_the_join_does_not_hold_two_parts() {

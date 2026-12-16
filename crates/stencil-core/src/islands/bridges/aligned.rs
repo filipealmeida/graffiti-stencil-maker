@@ -33,7 +33,7 @@ pub(super) struct Alignment {
 }
 
 // Visit grid cells along the exact axis, retaining a point inside each cell for meshing.
-pub(super) fn walk(
+pub(crate) fn walk(
     a: [f64; 2],
     b: [f64; 2],
     w: usize,
@@ -78,7 +78,7 @@ pub(super) fn walk(
     }
 }
 
-pub(super) fn clipped_axis(w: usize, h: usize, d: [f64; 2], offset: f64) -> Option<[[f64; 2]; 2]> {
+pub(crate) fn clipped_axis(w: usize, h: usize, d: [f64; 2], offset: f64) -> Option<[[f64; 2]; 2]> {
     let anchor = [-d[1] * offset, d[0] * offset];
     let mut low = f64::NEG_INFINITY;
     let mut high = f64::INFINITY;
@@ -496,6 +496,8 @@ mod tests {
             aligned: true,
             footprints: Vec::new(),
             record_footprints: false,
+            endpoint_validator: None,
+            on_add: None,
         };
         let shortest = [f64::INFINITY, 0.0, 1.0, 2.0, 2.0, 3.0, f64::INFINITY];
         let cuts: Vec<_> = (1..shortest.len())

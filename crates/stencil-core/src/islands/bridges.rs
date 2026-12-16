@@ -1,8 +1,9 @@
-use super::{carve, Grid};
+use super::{carve, BridgeEndpointValidator, Grid};
 use crate::tile_bridge::BridgeSpacing;
 
-mod aligned;
+pub(crate) mod aligned;
 mod almost_greedy;
+mod local_graph;
 
 /// Unit-capacity undirected max flow counts bridge-disjoint routes, not just local attachments.
 /// The residual source side identifies a bottleneck when fewer than requested routes exist.
@@ -13,32 +14,41 @@ pub(crate) fn independent_routes(
     source: usize,
     requested: usize,
 ) -> (usize, Vec<bool>) {
-    let mut capacity = vec![vec![0usize; n]; n];
+    let mut capacities = std::collections::BTreeMap::new();
     for &[a, b] in links {
-        capacity[a][b] += 1;
-        capacity[b][a] += 1;
+        if a == b {
+            continue;
+        }
+        *capacities.entry((a.min(b), a.max(b))).or_insert(0usize) += 1;
+    }
+    let mut adjacency: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); n];
+    for ((a, b), capacity) in capacities {
+        let (ai, bi) = (adjacency[a].len(), adjacency[b].len());
+        adjacency[a].push((b, bi, capacity));
+        adjacency[b].push((a, ai, capacity));
     }
     let mut flow = 0;
     loop {
-        let mut parent = vec![usize::MAX; n];
-        parent[source] = source;
+        let mut parent = vec![None; n];
+        parent[source] = Some((source, 0));
         let mut queue = std::collections::VecDeque::from([source]);
         while let Some(a) = queue.pop_front() {
-            for (b, from) in parent.iter_mut().enumerate() {
-                if *from == usize::MAX && capacity[a][b] > 0 {
-                    *from = a;
+            for (edge, &(b, _, capacity)) in adjacency[a].iter().enumerate() {
+                if parent[b].is_none() && capacity > 0 {
+                    parent[b] = Some((a, edge));
                     queue.push_back(b);
                 }
             }
         }
-        if parent[frame] == usize::MAX || flow >= requested {
-            return (flow, parent.iter().map(|&p| p != usize::MAX).collect());
+        if parent[frame].is_none() || flow >= requested {
+            return (flow, parent.iter().map(Option::is_some).collect());
         }
         let mut b = frame;
         while b != source {
-            let a = parent[b];
-            capacity[a][b] -= 1;
-            capacity[b][a] += 1;
+            let (a, edge) = parent[b].expect("visited vertex has a parent");
+            let reverse = adjacency[a][edge].1;
+            adjacency[a][edge].2 -= 1;
+            adjacency[b][reverse].2 += 1;
             b = a;
         }
         flow += 1;
@@ -117,6 +127,8 @@ struct Planner<'a> {
     aligned: bool,
     footprints: Vec<Vec<usize>>,
     record_footprints: bool,
+    endpoint_validator: Option<&'a BridgeEndpointValidator<'a>>,
+    on_add: Option<&'a dyn Fn([[f64; 2]; 2])>,
 }
 
 impl Planner<'_> {
@@ -132,7 +144,7 @@ impl Planner<'_> {
     }
 
     fn direction(&self, link: &Link, end: usize) -> [f64; 2] {
-        if let Some([a, b]) = link.axis {
+        if let (true, Some([a, b])) = (self.aligned, link.axis) {
             let length = (b[0] - a[0]).hypot(b[1] - a[1]);
             return [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
         }
@@ -249,7 +261,22 @@ impl Planner<'_> {
                 }
             }
         }
-        true
+        self.endpoint_validator.is_none_or(|validate| {
+            let axis = link.axis.unwrap_or_else(|| {
+                [link.attachment(0), link.attachment(1)]
+                    .map(|i| [(i % self.w) as f64, (i / self.w) as f64])
+            });
+            validate(
+                link.ends.map(|end| {
+                    if end == 0 {
+                        usize::MAX
+                    } else {
+                        end as usize - 1
+                    }
+                }),
+                axis,
+            )
+        })
     }
 
     fn add(&mut self, g: &mut Grid, original: &[bool], rise: &mut [f32], link: Link) {
@@ -287,6 +314,12 @@ impl Planner<'_> {
         let b = self.group(link.ends[1] as usize);
         self.groups[b] = a;
         self.links.push(link.ends.map(|l| l as usize));
+        if let Some(on_add) = self.on_add {
+            on_add(link.axis.unwrap_or_else(|| {
+                [link.attachment(0), link.attachment(1)]
+                    .map(|i| [(i % self.w) as f64, (i / self.w) as f64])
+            }));
+        }
         self.plan.paths.push(BridgePath {
             cells: link.path,
             straight: link.straight,
@@ -451,6 +484,10 @@ pub(super) fn plan(
     contact: i64,
     landing: &[u32],
     spacing: BridgeSpacing,
+    passes: usize,
+    endpoint_validator: Option<&BridgeEndpointValidator<'_>>,
+    axis_angles: bool,
+    on_add: Option<&dyn Fn([[f64; 2]; 2])>,
 ) -> BridgePlan {
     let spread = spacing == BridgeSpacing::Spread;
     let n = label.iter().copied().max().unwrap_or(frame).max(frame) as usize + 1;
@@ -473,12 +510,18 @@ pub(super) fn plan(
             ..Default::default()
         },
         min_angle,
-        aligned: matches!(
-            spacing,
-            BridgeSpacing::Aligned | BridgeSpacing::AlmostGreedy
-        ),
+        aligned: axis_angles
+            || matches!(
+                spacing,
+                BridgeSpacing::Aligned | BridgeSpacing::AlmostGreedy
+            ),
         footprints: Vec::new(),
-        record_footprints: spacing == BridgeSpacing::AlmostGreedy,
+        record_footprints: matches!(
+            spacing,
+            BridgeSpacing::AlmostGreedy | BridgeSpacing::LocalGraph
+        ),
+        endpoint_validator,
+        on_add,
     };
     let mut boundaries = vec![Vec::new(); n];
     let mut areas = vec![0usize; n];
@@ -538,6 +581,7 @@ pub(super) fn plan(
             radius as f64
         };
         let factor = if spread
+            || spacing == BridgeSpacing::LocalGraph
             || matches!(
                 spacing,
                 BridgeSpacing::Aligned | BridgeSpacing::AlmostGreedy
@@ -599,23 +643,84 @@ pub(super) fn plan(
             .collect();
         return planner.plan;
     }
-    seeds.sort_by_key(|l| l.holes().len());
-    for link in seeds {
-        if planner.group(link.ends[0] as usize) != planner.group(link.ends[1] as usize)
-            && planner.valid(&link)
-        {
-            planner.add(g, original, rise, link);
+    if spacing == BridgeSpacing::LocalGraph {
+        let passes = passes.clamp(1, 4);
+        let mut knots = Vec::new();
+        for pass in 1..=passes {
+            let _pass = crate::progress::scope(
+                &format!("local graph pass {pass}/{passes}"),
+                (pass - 1) as f64 / passes as f64,
+                pass as f64 / passes as f64,
+            );
+            {
+                let _phase = crate::progress::scope("nearby graph", 0.0, 0.65);
+                local_graph::plan(
+                    &mut planner,
+                    g,
+                    original,
+                    rise,
+                    &boundaries,
+                    &reach,
+                    landing,
+                    pass > 1,
+                );
+            }
+            {
+                let _phase = crate::progress::scope("connecting islands", 0.65, 0.85);
+                connect(
+                    &mut planner,
+                    g,
+                    original,
+                    rise,
+                    &boundaries,
+                    &reach,
+                    landing,
+                );
+            }
+            {
+                let _phase = crate::progress::scope("connecting to bridges", 0.85, 1.0);
+                local_graph::connect_to_bridges(
+                    &mut planner,
+                    g,
+                    original,
+                    rise,
+                    &boundaries,
+                    &reach,
+                    landing,
+                    &mut knots,
+                    pass,
+                );
+            }
+            if boundaries
+                .iter()
+                .enumerate()
+                .skip(1)
+                .all(|(i, boundary)| boundary.is_empty() || planner.supported(i))
+            {
+                break;
+            }
+        }
+    } else {
+        seeds.sort_by_key(|l| l.holes().len());
+        for link in seeds {
+            if planner.group(link.ends[0] as usize) != planner.group(link.ends[1] as usize)
+                && planner.valid(&link)
+            {
+                planner.add(g, original, rise, link);
+            }
         }
     }
-    connect(
-        &mut planner,
-        g,
-        original,
-        rise,
-        &boundaries,
-        &reach,
-        landing,
-    );
+    if spacing != BridgeSpacing::LocalGraph {
+        connect(
+            &mut planner,
+            g,
+            original,
+            rise,
+            &boundaries,
+            &reach,
+            landing,
+        );
+    }
     let mut order: Vec<_> = (1..n).collect();
     order.sort_by_key(|&i| boundaries[i].len());
     for i in order {
@@ -699,6 +804,74 @@ mod tests {
             [2, 0],
         ];
         assert_eq!(independent_routes(3, &reinforced, 0, 1, 4).0, 4);
+    }
+
+    #[test]
+    fn sparse_routes_match_minimum_cuts_with_parallel_edges() {
+        fn dense(n: usize, links: &[[usize; 2]], requested: usize) -> (usize, Vec<bool>) {
+            let mut capacity = vec![vec![0usize; n]; n];
+            for &[a, b] in links {
+                capacity[a][b] += 1;
+                capacity[b][a] += 1;
+            }
+            let mut flow = 0;
+            loop {
+                let mut parent = vec![usize::MAX; n];
+                parent[n - 1] = n - 1;
+                let mut queue = std::collections::VecDeque::from([n - 1]);
+                while let Some(a) = queue.pop_front() {
+                    for (b, from) in parent.iter_mut().enumerate() {
+                        if *from == usize::MAX && capacity[a][b] > 0 {
+                            *from = a;
+                            queue.push_back(b);
+                        }
+                    }
+                }
+                if parent[0] == usize::MAX || flow >= requested {
+                    return (flow, parent.iter().map(|&p| p != usize::MAX).collect());
+                }
+                let mut b = 0;
+                while b != n - 1 {
+                    let a = parent[b];
+                    capacity[a][b] -= 1;
+                    capacity[b][a] += 1;
+                    b = a;
+                }
+                flow += 1;
+            }
+        }
+        let n = 5;
+        let mut state = 17u32;
+        for _ in 0..100 {
+            let mut links = Vec::new();
+            for a in 0..n {
+                for b in a + 1..n {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    for _ in 0..(state % 3) {
+                        links.push([a, b]);
+                    }
+                }
+            }
+            let expected = (0usize..1 << n)
+                .filter(|&cut| cut & 1 != 0 && cut & (1 << 4) == 0)
+                .map(|cut| {
+                    links
+                        .iter()
+                        .filter(|&&[a, b]| (cut >> a) & 1 != (cut >> b) & 1)
+                        .count()
+                })
+                .min()
+                .unwrap();
+            let (routes, side) = independent_routes(n, &links, 0, 4, usize::MAX);
+            assert_eq!(routes, expected);
+            assert!(side[4] && !side[0]);
+            for requested in [1, 2, usize::MAX] {
+                assert_eq!(
+                    independent_routes(n, &links, 0, 4, requested),
+                    dense(n, &links, requested)
+                );
+            }
+        }
     }
 
     #[test]
@@ -896,6 +1069,7 @@ mod tests {
             BridgeSpacing::Closest,
             BridgeSpacing::Spread,
             BridgeSpacing::Aligned,
+            BridgeSpacing::LocalGraph,
         ] {
             assert_eq!(routes(false, false, spacing), 1, "{spacing:?}");
             assert_eq!(routes(false, true, spacing), 0, "{spacing:?}");

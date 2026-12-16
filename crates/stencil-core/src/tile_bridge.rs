@@ -1,11 +1,13 @@
 //! Per-tile bridging: a tile cut from a bridged stencil can hold pieces that were only joined through another
 //! tile. They are found as 3D components, rasterised on the plate's top layer and bridged to the tile's largest
 //! piece with the same bridge rules as the stencil itself.
-use crate::islands::{bridge_labelled, Grid};
+use crate::islands::{bridge_labelled_validated, Grid};
 use crate::mesh::{Mesh, P3};
+use std::cell::RefCell;
 
 mod geometry;
 mod pieces;
+mod spans;
 pub use pieces::{Pieces, SPECK_MM};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -15,6 +17,8 @@ pub enum BridgeSpacing {
     Spread,
     Aligned,
     AlmostGreedy,
+    LocalGraph,
+    TileSpans,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -24,6 +28,8 @@ pub struct BridgeParams {
     pub per_island: usize,
     pub raised: bool,
     pub easy: bool,
+    pub chamfered: bool,
+    pub bridge_height_mm: f64,
     pub base_layers: u32,
     pub layer_height: f64,
     /// Total plate height of the stencil (top of the layered solid).
@@ -44,6 +50,8 @@ impl Default for BridgeParams {
             per_island: 1,
             raised: true,
             easy: true,
+            chamfered: false,
+            bridge_height_mm: 2.0,
             base_layers: 0,
             layer_height: 0.2,
             plate_top: 0.0,
@@ -51,7 +59,7 @@ impl Default for BridgeParams {
             min_angle_deg: 0.0,
             spacing: BridgeSpacing::Closest,
             max_length: 4.0,
-            passes: 3,
+            passes: 1,
         }
     }
 }
@@ -95,10 +103,15 @@ pub fn join_mm(bp: &BridgeParams) -> f64 {
         .max(pieces::SPECK_MM)
 }
 
-pub(crate) fn cell_mm(bridge_mm: f64, size: [f64; 2]) -> f64 {
-    (bridge_mm / 4.0)
-        .max(0.2)
-        .max(size[0].max(size[1]) / 1500.0)
+pub(crate) fn cell_mm(bridge_mm: f64, size: [f64; 2], spacing: BridgeSpacing) -> f64 {
+    (bridge_mm
+        / if spacing == BridgeSpacing::LocalGraph {
+            8.0
+        } else {
+            4.0
+        })
+    .max(0.2)
+    .max(size[0].max(size[1]) / 1500.0)
 }
 
 impl BridgeParams {
@@ -133,23 +146,49 @@ pub fn bridge_pieces(
     outline: [[f64; 2]; 2],
     bp: &BridgeParams,
 ) -> Result<Option<Mesh>, String> {
+    bridge_pieces_inner(m, pieces, avoid, outline, bp, None)
+}
+
+struct PreviousSpans<'a> {
+    original: &'a Pieces,
+    axes: &'a [[[f64; 2]; 2]],
+    origin: [f64; 2],
+    cell: f64,
+}
+
+fn bridge_pieces_inner(
+    m: &Mesh,
+    pieces: &Pieces,
+    avoid: &[(P3, P3)],
+    outline: [[f64; 2]; 2],
+    bp: &BridgeParams,
+    previous: Option<PreviousSpans<'_>>,
+) -> Result<Option<Mesh>, String> {
     if pieces.count() < 2 {
         return Ok(None);
     }
     crate::progress::step("rasterizing islands", 0.0);
     let (lo, hi) = m.bounds();
-    let cell = cell_mm(bp.bridge_mm, [hi[0] - lo[0], hi[1] - lo[1]]);
+    let cell = cell_mm(bp.bridge_mm, [hi[0] - lo[0], hi[1] - lo[1]], bp.spacing);
     let (w, h) = (
         (((hi[0] - lo[0]) / cell).ceil() as usize).max(1),
         (((hi[1] - lo[1]) / cell).ceil() as usize).max(1),
     );
     let label = pieces.raster([lo[0], lo[1]], cell, w, h);
-    crate::progress::step("preparing clearance masks", 0.08);
     let mut count = vec![0usize; pieces.count()];
     for &l in &label {
         if l > 0 {
             count[l as usize - 1] += 1;
         }
+    }
+    if bp.spacing == BridgeSpacing::LocalGraph {
+        let absent = count.iter().filter(|&&cells| cells == 0).count();
+        crate::progress::step(
+            &format!("preparing clearance masks; {absent} pieces absent from grid"),
+            0.08,
+        );
+    } else {
+        crate::progress::step("preparing clearance masks", 0.08);
     }
     // pieces smaller than a cell cannot be bridged here: the caller's final check reports them
     let Some(frame) = pieces.frame().filter(|&f| count[f] > 0) else {
@@ -188,10 +227,120 @@ pub fn bridge_pieces(
         })
         .collect();
     let radius = ((bp.bridge_mm / cell).round() as i64).max(1);
+    if bp.spacing == BridgeSpacing::TileSpans {
+        let axes = {
+            let _phase = crate::progress::scope("planning tile-wide strips", 0.1, 0.45);
+            spans::plan(
+                w,
+                h,
+                &label,
+                frame + 1,
+                radius.max(bp.contact_cells(cell)),
+                &avoid_mask,
+                bp.per_island.clamp(1, 5),
+                bp.min_angle_deg,
+            )
+        };
+        let mut strips = Vec::with_capacity(axes.len());
+        for (i, &axis) in axes.iter().enumerate() {
+            crate::progress::step(
+                "building tile-wide strips",
+                0.45 + 0.1 * i as f64 / axes.len() as f64,
+            );
+            strips.push(geometry::build_axis(axis, [lo[0], lo[1]], cell, bp)?);
+        }
+        let mut out = merge_nearby_bridges(strips)?;
+        if !axes.is_empty() {
+            for &(lo, hi) in avoid {
+                out = out.subtract(&Mesh::cuboid(lo, hi))?;
+            }
+            let clip = Mesh::cuboid([fl[0], fl[1], -1.0], [fh[0], fh[1], bp.plate_top + 1.0]);
+            out = out.intersect(&clip)?;
+        }
+        let merged = if axes.is_empty() {
+            m.clone()
+        } else {
+            m.union(&out)?
+        };
+        let plane = if bp.flip { 0.0 } else { bp.plate_top };
+        let remaining = Pieces::new(&merged, plane, bp.flip, join_mm(bp));
+        if remaining.count() > 1 {
+            let mut cleanup = *bp;
+            cleanup.spacing = BridgeSpacing::LocalGraph;
+            cleanup.passes = 1;
+            let additional = {
+                let _phase = crate::progress::scope("correcting remaining islands", 0.55, 0.98);
+                bridge_pieces_inner(
+                    &merged,
+                    &remaining,
+                    avoid,
+                    outline,
+                    &cleanup,
+                    Some(PreviousSpans {
+                        original: pieces,
+                        axes: &axes,
+                        origin: [lo[0], lo[1]],
+                        cell,
+                    }),
+                )?
+            };
+            if let Some(mut additional) = additional {
+                out = merge_bridge(out, &mut additional)?;
+            }
+        }
+        return Ok((!out.t.is_empty()).then_some(out));
+    }
     let mut rise = vec![f32::NAN; w * h];
+    let angles = previous.as_ref().map(|p| {
+        RefCell::new(spans::Angles::new(
+            w,
+            h,
+            p.original.raster([lo[0], lo[1]], cell, w, h),
+            p.original.frame().map(|i| i + 1),
+            radius.max(bp.contact_cells(cell)),
+            bp.min_angle_deg,
+        ))
+    });
+    if let (Some(p), Some(angles)) = (&previous, &angles) {
+        for &axis in p.axes {
+            let axis = axis.map(|point| {
+                [
+                    (p.origin[0] + (point[0] + 0.5) * p.cell - lo[0]) / cell - 0.5,
+                    (p.origin[1] + (point[1] + 0.5) * p.cell - lo[1]) / cell - 0.5,
+                ]
+            });
+            angles.borrow_mut().record(axis);
+        }
+    }
+    let validate = |ends, axis: [[f64; 2]; 2]| {
+        if angles
+            .as_ref()
+            .is_some_and(|angles| !angles.borrow().allows(axis))
+        {
+            return false;
+        }
+        let axis = axis.map(|point| {
+            [
+                lo[0] + (point[0] + 0.5) * cell,
+                lo[1] + (point[1] + 0.5) * cell,
+            ]
+        });
+        let width = bp.bridge_mm.max(cell);
+        let end_width = if bp.min_contact_mm > 0.0 {
+            (bp.contact_cells(cell) as f64 * cell).max(width)
+        } else {
+            width
+        };
+        pieces.bridge_lands(ends, axis, cell, width, end_width)
+    };
+    let on_add = |axis| {
+        if let Some(angles) = &angles {
+            angles.borrow_mut().record(axis);
+        }
+    };
     let carved = {
         let _phase = crate::progress::scope("planning", 0.1, 0.7);
-        bridge_labelled(
+        bridge_labelled_validated(
             &mut grid,
             &label,
             frame as u32 + 1,
@@ -204,6 +353,10 @@ pub fn bridge_pieces(
             Some(&edge),
             bp.contact_cells(cell),
             bp.spacing,
+            bp.passes,
+            (bp.spacing == BridgeSpacing::LocalGraph).then_some(&validate),
+            previous.is_some(),
+            previous.as_ref().map(|_| &on_add as &dyn Fn([[f64; 2]; 2])),
         )
     };
     if carved.carved == 0 {
@@ -212,6 +365,7 @@ pub fn bridge_pieces(
     }
 
     let mut out = Mesh::default();
+    let mut separate = Vec::new();
     crate::progress::step("building bridge meshes", 0.72);
     for (index, path) in carved.paths.iter().enumerate() {
         if index == 0 || index * 100 / carved.paths.len() != (index - 1) * 100 / carved.paths.len()
@@ -226,20 +380,14 @@ pub fn bridge_pieces(
         } else {
             geometry::build(&path.cells, w, [lo[0], lo[1]], cell, bp, path.straight)?
         };
-        // Bridges planned in adjacent grid corridors can touch exactly edge to edge; such a union is joined
-        // along a single edge, which the boolean engine rejects on the next operation. A nudge far below
-        // print resolution (but above f32 rounding) turns the exact contact into an overlap or a clearance.
-        let mut merged = out.union(&bridge)?;
-        let mut nudge = 1e-3;
-        while !merged.is_edge_manifold() {
-            if nudge > 0.1 {
-                return Err("bridges could not be joined into a manifold solid".into());
-            }
-            bridge.translate([nudge, nudge, 0.0]);
-            merged = out.union(&bridge)?;
-            nudge *= 2.0;
+        if bp.spacing == BridgeSpacing::LocalGraph {
+            separate.push(bridge);
+        } else {
+            out = merge_bridge(out, &mut bridge)?;
         }
-        out = merged;
+    }
+    if bp.spacing == BridgeSpacing::LocalGraph {
+        out = merge_nearby_bridges(separate)?;
     }
     crate::progress::step("keeping connector pockets open", 0.98);
     for &(lo, hi) in avoid {
@@ -247,4 +395,71 @@ pub fn bridge_pieces(
     }
     crate::progress::step("bridge meshes complete", 1.0);
     Ok(Some(out))
+}
+
+fn merge_bridge(out: Mesh, bridge: &mut Mesh) -> Result<Mesh, String> {
+    let mut merged = out.union(bridge)?;
+    let mut nudge = 1e-3;
+    while !merged.is_edge_manifold() {
+        if nudge > 0.1 {
+            return Err("bridges could not be joined into a manifold solid".into());
+        }
+        bridge.translate([nudge, nudge, 0.0]);
+        merged = out.union(bridge)?;
+        nudge *= 2.0;
+    }
+    Ok(merged)
+}
+
+fn merge_nearby_bridges(bridges: Vec<Mesh>) -> Result<Mesh, String> {
+    let bounds: Vec<_> = bridges.iter().map(Mesh::bounds).collect();
+    let mut groups: Vec<usize> = (0..bridges.len()).collect();
+    fn root(groups: &mut [usize], mut i: usize) -> usize {
+        while groups[i] != i {
+            groups[i] = groups[groups[i]];
+            i = groups[i];
+        }
+        i
+    }
+    for i in 0..bridges.len() {
+        for j in 0..i {
+            // Allow for the largest possible cumulative nudge in merge_bridge.
+            if (0..3).all(|k| {
+                bounds[i].0[k] <= bounds[j].1[k] + 0.3 && bounds[j].0[k] <= bounds[i].1[k] + 0.3
+            }) {
+                let a = root(&mut groups, i);
+                let b = root(&mut groups, j);
+                groups[a] = b;
+            }
+        }
+    }
+    let mut batches: Vec<Vec<Mesh>> = (0..bridges.len()).map(|_| Vec::new()).collect();
+    for (i, bridge) in bridges.into_iter().enumerate() {
+        batches[root(&mut groups, i)].push(bridge);
+    }
+    let mut out = Mesh::default();
+    for batch in batches {
+        let mut merged = Mesh::default();
+        for mut bridge in batch {
+            merged = merge_bridge(merged, &mut bridge)?;
+        }
+        out.append(&merged);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearby_bridge_batches_merge_overlaps_and_keep_separate_solids() {
+        let a = Mesh::cuboid([0.0, 0.0, 0.0], [3.0, 3.0, 2.0]);
+        let b = Mesh::cuboid([2.0, 0.0, 0.0], [5.0, 3.0, 2.0]);
+        let c = Mesh::cuboid([20.0, 0.0, 0.0], [22.0, 3.0, 2.0]);
+        let merged = merge_nearby_bridges(vec![a, b, c]).unwrap();
+        assert!(merged.is_watertight());
+        assert_eq!(components(&merged).0, 2);
+        assert!((merged.volume() - 42.0).abs() < 1e-6);
+    }
 }

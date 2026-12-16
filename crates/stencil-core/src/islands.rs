@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-mod bridges;
+pub(crate) mod bridges;
 pub(crate) use bridges::{independent_routes, BridgePlan};
 
 /// Material grid, row 0 at the bottom (y up). `true` = plate, `false` = hole (paint).
@@ -265,6 +265,9 @@ pub(crate) fn bridge_islands(
     .carved
 }
 
+/// A `usize::MAX` endpoint lands on an existing bridge instead of a piece.
+pub(crate) type BridgeEndpointValidator<'a> = dyn Fn([usize; 2], [[f64; 2]; 2]) -> bool + 'a;
+
 #[allow(clippy::too_many_arguments)]
 /// Like `bridge_islands`, for pieces already labelled by the caller (0 = empty) and a chosen frame piece. Pixels in
 /// `avoid` are crossed only when nothing else connects a piece. `edge` holds each pixel's distance (in pixels) to the
@@ -282,6 +285,31 @@ pub(crate) fn bridge_labelled(
     edge: Option<&[[f32; 2]]>,
     contact: i64,
     spacing: crate::tile_bridge::BridgeSpacing,
+) -> BridgePlan {
+    bridge_labelled_validated(
+        g, label, frame, radius, rise, per_island, min_angle, max_length, avoid, edge, contact,
+        spacing, 1, None, false, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bridge_labelled_validated(
+    g: &mut Grid,
+    label: &[u32],
+    frame: u32,
+    radius: i64,
+    rise: &mut [f32],
+    per_island: usize,
+    min_angle: f64,
+    max_length: f64,
+    avoid: Option<&[bool]>,
+    edge: Option<&[[f32; 2]]>,
+    contact: i64,
+    spacing: crate::tile_bridge::BridgeSpacing,
+    passes: usize,
+    endpoint_validator: Option<&BridgeEndpointValidator<'_>>,
+    axis_angles: bool,
+    on_add: Option<&dyn Fn([[f64; 2]; 2])>,
 ) -> BridgePlan {
     let (w, h) = (g.w, g.h);
     let landing = if contact > 0 {
@@ -384,8 +412,25 @@ pub(crate) fn bridge_labelled(
     }
     let _phase = crate::progress::scope("bridge selection", 0.15, 1.0);
     bridges::plan(
-        g, &original, label, frame, radius, rise, &primary, per_island, min_angle, max_length,
-        avoid, edge, contact, &landing, spacing,
+        g,
+        &original,
+        label,
+        frame,
+        radius,
+        rise,
+        &primary,
+        per_island,
+        min_angle,
+        max_length,
+        avoid,
+        edge,
+        contact,
+        &landing,
+        spacing,
+        passes,
+        endpoint_validator,
+        axis_angles,
+        on_add,
     )
 }
 

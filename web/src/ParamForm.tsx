@@ -3,6 +3,7 @@ import type { NodeType, ParamDef } from './api'
 import { SHARED_FIT, useStudio, type StudioNode } from './store'
 import SystemFont from './SystemFont'
 import { helpFor, plainLabel, unitOf } from './help'
+import { tonePalette } from './tonePalette'
 
 const same = (a: unknown, b: unknown) => a === b || (typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) < 1e-9)
 
@@ -37,24 +38,25 @@ function Help({ p, id, nodeType }: { p: ParamDef; id: string; nodeType: string }
   return text ? <small className="help" id={id}>{text}</small> : null
 }
 
-function Field({ p, value, onChange, nodeType }: { p: ParamDef; value: unknown; onChange: (v: unknown) => void; nodeType: string }) {
+export function Field({ p, value, onChange, nodeType }: { p: ParamDef; value: unknown; onChange: (v: unknown) => void; nodeType: string }) {
   const hid = `help-${useId()}`
+  const fieldId = `field-${useId()}`
   const help = helpFor(nodeType, p.name)
   const tip = {}
   const desc = help ? { 'aria-describedby': hid } : {}
   if (p.kind === 'bool')
-    return <label className="row chk" {...tip}><input type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} {...desc} />{plainLabel(p.label)}<Reset p={p} value={value} onChange={onChange} /><Help p={p} id={hid} nodeType={nodeType} /></label>
+    return <label className="row chk" {...tip}><input type="checkbox" aria-label={plainLabel(p.label)} checked={!!value} onChange={(e) => onChange(e.target.checked)} {...desc} />{plainLabel(p.label)}<Reset p={p} value={value} onChange={onChange} /><Help p={p} id={hid} nodeType={nodeType} /></label>
   if (p.kind === 'choice')
-    return <label className="row" {...tip}><span>{plainLabel(p.label)}<Reset p={p} value={value} onChange={onChange} /></span><select value={String(value)} onChange={(e) => onChange(e.target.value)} {...desc}>{p.choices!.map((c) => <option key={c}>{c}</option>)}</select><Help p={p} id={hid} nodeType={nodeType} /></label>
+    return <label className="row" htmlFor={fieldId} {...tip}><span>{plainLabel(p.label)}<Reset p={p} value={value} onChange={onChange} /></span><select id={fieldId} aria-label={plainLabel(p.label)} value={String(value)} onChange={(e) => onChange(e.target.value)} {...desc}>{p.choices!.map((c) => <option key={c}>{c}</option>)}</select><Help p={p} id={hid} nodeType={nodeType} /></label>
   if (p.kind === 'string')
-    return <label className="row" {...tip}><span>{plainLabel(p.label)}<Reset p={p} value={value} onChange={onChange} /></span><textarea rows={2} value={String(value)} onChange={(e) => onChange(e.target.value)} {...desc} /><Help p={p} id={hid} nodeType={nodeType} /></label>
+    return <label className="row" htmlFor={fieldId} {...tip}><span>{plainLabel(p.label)}<Reset p={p} value={value} onChange={onChange} /></span><textarea id={fieldId} aria-label={plainLabel(p.label)} rows={2} value={String(value)} onChange={(e) => onChange(e.target.value)} {...desc} /><Help p={p} id={hid} nodeType={nodeType} /></label>
   if (p.kind === 'text') return null
   const unit = unitOf(p.label)
   return (
     <label className="row" {...tip}>
       <span>{plainLabel(p.label)} <em>{String(value)}{unit ? ` ${unit}` : ''}</em>{SHARED_FIT.includes(p.name) && <small className="shared-tag" title="One value for the whole project: every node that makes bolts and nuts uses it">shared</small>}<Reset p={p} value={value} onChange={onChange} /></span>
       <span className="sliderrow">
-        <input type="range" min={p.min} max={p.max} step={p.step} value={Number(value)} onChange={(e) => onChange(+e.target.value)} aria-valuetext={`${value}${unit ? ` ${unit}` : ''}`} {...desc} />
+        <input type="range" min={p.min} max={p.max} step={p.step} value={Number(value)} onChange={(e) => onChange(+e.target.value)} aria-label={plainLabel(p.label)} aria-valuetext={`${value}${unit ? ` ${unit}` : ''}`} {...desc} />
         <NumberBox p={p} value={Number(value)} onChange={onChange} />
         {unit && <span className="unit" aria-hidden="true">{unit}</span>}
       </span>
@@ -68,10 +70,16 @@ const NO_CONNECTOR = ['connector_d', 'clearance', 'spacing', 'segments', 'reinfo
 
 export default function ParamForm({ node, type, layers, before }: { node: StudioNode; type: NodeType; layers?: number; before?: ReactNode }) {
   const setParam = useStudio((s) => s.setParam)
+  const runKey = useStudio((s) => s.runs[node.id]?.key)
+  const palette = tonePalette(node, runKey)
   // the picture of an Image node is not a setting
-  const editable = type.params.filter((p) => p.kind !== 'text')
-  const groups = [...new Set(editable.map((p) => p.group ?? ''))]
+  const editable = type.params.filter((p) => p.kind !== 'text' && !(type.id === 'source' && (p.name === 'resolution' || p.name === 'resolution_percent')))
+  const groups = palette ? ['', ...palette.map((c) => `Colour ${c.slot}`)] : [...new Set(editable.map((p) => p.group ?? ''))]
   const changed = editable.filter((p) => !same(node.data.params[p.name] ?? p.default, p.default))
+  if (type.id === 'source' && Number(node.data.params.resolution_percent ?? 0) !== 100) {
+    const percent = type.params.find((p) => p.name === 'resolution_percent')
+    if (percent) changed.push({ ...percent, default: 100 })
+  }
   const showHelp = useStudio((s) => s.showHelp)
   const setShowHelp = useStudio((s) => s.setShowHelp)
   return (
@@ -83,8 +91,8 @@ export default function ParamForm({ node, type, layers, before }: { node: Studio
       {before}
       {groups.map((g) => (
         <fieldset key={g}>
-          {g && <legend>{g}</legend>}
-          {type.params.filter((p) => (p.group ?? '') === g && !(node.data.params.connector === 'none' && NO_CONNECTOR.includes(p.name))).map((p) => {
+          {g && <legend>{palette ? <><span className="tone-swatch" style={{ backgroundColor: palette[groups.indexOf(g) - 1].hex }} />Colour {groups.indexOf(g)}</> : g}</legend>}
+          {editable.filter((p) => (p.group ?? '') === g && !(node.data.params.connector === 'none' && NO_CONNECTOR.includes(p.name))).map((p) => {
             const v = node.data.params[p.name] ?? p.default
             const isLayer = layers && node.data.type === 'remesh' && (p.name === 'layer_from' || p.name === 'layer_to')
             if (!isLayer) {

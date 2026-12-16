@@ -26,12 +26,14 @@ export const PARAM_HELP: Record<string, string> = {
   flip: 'Mirror the plate so it prints with the flat face up. Turn it on when the first layer must be the artwork side.',
   bridge_mm: 'Width of the strips that hold floating pieces (islands) to the frame. Wider is stronger but hides more of the picture. Keep it above your nozzle width.',
   bridge_min_contact_mm: 'Prefers substantial landing sites and flares bridge ends toward this contact width. May reduce nearby paint openings. Contacts are measured through the bridge height after tile clipping; unmet targets produce warnings. This is not a strength guarantee. 0 keeps the original geometry. Does not repair bridges already present upstream.',
-  bridge_spacing: 'Aligned (default) greedily chooses straight lines supporting the most islands, then shorter gaps; only gaps receive material. Almost greedy uses a bounded coarse-to-fine line search, then connects missing islands to established bridges. Closest prefers short links. Spread distributes attachment positions around islands. A solid is planned as a whole; parts are planned per tile. Unmet independent-route targets produce warnings.',
-  bridge_min_angle_deg: 'Closest/Spread: minimum angle between attachment positions about each original island\'s area centre; parallel strips can qualify. Aligned/Almost greedy: smaller angle between different line axes touching an island (parallel or opposite = 0 degrees). Gaps on one selected line share one direction. Unmet targets produce warnings; the angle is never relaxed.',
-  bridge_max_length: 'With Spread, Aligned or Almost greedy: how much longer than the island\'s shortest link a gap may be, to reach another attachment angle or island. 4 keeps bridges short; raise it for more freedom.',
+  bridge_spacing: 'Aligned (default) greedily chooses straight lines supporting the most islands, then shorter gaps; only gaps receive material. Almost greedy uses a bounded coarse-to-fine line search, then connects missing islands to established bridges. Local graph searches nearby pieces and selects short connections. Tile spans adds continuous tile-wide strips, including over paint openings, then short corrective bridges; intersecting strips are verified conservatively. Closest prefers short links. Spread distributes attachment positions around islands. A solid is planned as a whole; parts are planned per tile. Unmet independent-route targets produce warnings.',
+  local_graph_passes: 'Local graph only: search again for loose islands using the existing bridge network. More passes search further but take longer; they do not guarantee all islands are connected. Stops early when all grid-visible islands are supported.',
+  bridge_min_angle_deg: 'Closest/Spread/Local graph: minimum angle between attachment positions about each original island\'s area centre; parallel strips can qualify. Aligned/Almost greedy/Tile spans: smaller angle between different line axes touching an island (parallel or opposite = 0 degrees). Gaps on one selected line share one direction. Unmet targets produce warnings; the angle is never relaxed.',
+  bridge_max_length: 'With Spread, Aligned, Almost greedy or Local graph: how much longer than the island\'s shortest link a gap may be, to reach another attachment angle or island. For Tile spans, this limits corrective bridges, not full-tile strips. 4 keeps bridges short; raise it for more freedom.',
   bridges_per_island: 'Target number of independent bridge routes from each original island to the main piece. Shared single-bridge bottlenecks are reinforced too. An intermediate island may need more attachments than this target. Unmet targets produce per-island warnings.',
   raised_bridges: 'Lift the bridges off the first layer so the paint flows under them and the artwork stays whole.',
-  z_bridging: 'Steps builds a gentle staircase under each bridge so it never overhangs; easy uses one step and prints faster.',
+  z_bridging: 'Easy starts each bridge halfway up the plate. Steps rise from the first layer. Chamfered builds a rectangular bridge of the configured height, then adds a centered triangular cap half that height tall. The cap starts at the full bridge-width perimeter and narrows away from the build plate, including when the model is flipped.',
+  bridge_height_mm: 'Chamfered mode only: height of the rectangular bridge base. The triangular cap adds half this height, so the complete profile is 1.5 times this value and must fit below the plate top. The default is 2 mm.',
   layer_height_mm: 'Set this to your slicer layer height. Raised bridges are built in whole layers.',
   extra_top_layers: 'Extra solid layers above the bridges, so the top face is flat and strong.',
   max_overhang_deg: 'Largest overhang the printer can bridge, in degrees from vertical. 90 means no limit.',
@@ -84,6 +86,8 @@ export const PARAM_HELP: Record<string, string> = {
   pin_clearance: 'How much thinner than the hole the pins are printed.',
   pin_length: 'Length of each pin. It should go through the plate and a little into the wall or backing.',
   colours: 'How many flat colours to keep. Each becomes its own stencil.',
+  edge_smooth: 'Smooth nearby similar colours before reduction while retaining strong edges. 0 turns this off.',
+  edge_sensitivity: 'How different neighbouring colours may be before smoothing stops across their boundary. Higher values smooth more aggressively.',
   supersample: 'Renders at a higher scale and averages, for smoother edges.',
   angle: 'Direction of the pattern lines on tones that set none.',
   crop_left: 'Trim this share of the picture width off the left side.',
@@ -153,12 +157,20 @@ export const PARAM_HELP: Record<string, string> = {
   kind_N: 'Pattern for this tone. auto picks one from how light the tone is.',
   spacing_N: 'Distance between lines or dots for this tone. 0 uses the default spacing above.',
   cover_N: 'How much of this tone is paint, in percent. 0 lets the engine choose from the tone.',
+  lattice_default: 'Pattern for colours without an individual selection. Auto uses solid and empty at the extremes and a different lattice for each intermediate colour.',
+  lattice_kind_N: 'Pattern for this colour, displayed from darkest to lightest. Auto uses the default.',
+  lattice_spacing_N: 'Size of this colour’s repeating cell in millimetres. 0 uses the default spacing.',
+  lattice_cover_N: 'Percentage of this colour covered by paint. 0 chooses from brightness: lighter colours get more.',
+  lattice_angle_N: 'Pattern rotation in degrees. -1 uses the default angle.',
+  lattice_invert_N: 'Swap paint and no-paint pixels for this colour after applying its pattern.',
   op: 'What to do to the paint. erode shrinks it, dilate grows it, open removes specks, close fills small gaps, thin and skeleton reduce shapes to lines; the others pick out edges, small bright or dark details, or a hand-made pattern (hit_or_miss).',
   tile_method: 'Used with a Tile plan. per_tile builds every tile from its own outline. cut_whole builds the plate once, cuts it into tiles, and reports the pieces that came loose (join them with a Bridges node).',
 }
 
 /** Where one node means something different by the same parameter name. */
 export const NODE_HELP: Record<string, string> = {
+  'clean_colours.min_area': 'Regions smaller than this number of pixels merge into the adjacent colour sharing the longest boundary. Set to 1 to leave the image unchanged.',
+  'source.resolution_percent': 'Working size as a percentage of the original image dimensions. 100% uses the full image; lower values are faster but lose detail.',
   'mesh_import.scale': 'Uniform size multiplier. Source coordinates are millimetres: use 25.4 for an inch-based model, or 1000 for metres. Orientation is kept and the minimum X, Y and Z are moved to zero.',
   'mesh_import.layer_height_mm': 'Printing layer height supplied to Bridges and the other solid tools. It does not change or reslice the imported geometry.',
   'mesh_import.margin_mm': 'Width of an existing solid border, in scaled millimetres, for mounting pads and registration holes. This only describes material already in the model; it does not add a frame. Leave at 0 if there is no border.',
@@ -192,7 +204,7 @@ export function unitOf(label: string): string | null {
 /** The label without its unit: the unit shows beside the number box. "(mm)" goes, "(mm, 0 = none)" becomes "(0 = none)". */
 export function plainLabel(label: string): string {
   return label
-    .replace(/\((mm²|mm|px²|px|deg|degrees)(?:[,;]\s*([^)]*))?\)/g, (_, _u, rest) => (rest ? `(${rest})` : ''))
+    .replace(/\((mm²|mm|px²|px|deg|degrees|%)(?:[,;]\s*([^)]*))?\)/g, (_, _u, rest) => (rest ? `(${rest})` : ''))
     .replace(/\s+/g, ' ')
     .trim()
 }

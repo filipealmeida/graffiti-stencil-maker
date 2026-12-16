@@ -43,6 +43,9 @@ pub(crate) fn pipeline(a: &Args, image: &str) -> Json {
     let mut br = Map::new();
     set(&mut br, "bridge_mm", a.bridge);
     set(&mut br, "bridges_per_island", a.bridges_per_island);
+    if let Some(passes) = a.local_graph_passes {
+        br.insert("local_graph_passes".into(), json!(passes));
+    }
     if a.raised_bridges {
         br.insert("raised_bridges".into(), json!(true));
     }
@@ -54,8 +57,12 @@ pub(crate) fn pipeline(a: &Args, image: &str) -> Json {
     set(&mut br, "bridge_min_angle_deg", a.bridge_min_angle);
     set(&mut br, "bridge_max_length", a.bridge_max_length);
     if let Some(z) = &a.z_bridging {
-        br.insert("z_bridging".into(), json!(z));
+        br.insert(
+            "z_bridging".into(),
+            json!(if z == "ramp" { "chamfered" } else { z }),
+        );
     }
+    set(&mut br, "bridge_height_mm", a.bridge_height);
 
     let mut ex = Map::new();
     for (k, v) in [
@@ -349,6 +356,11 @@ mod tests {
                 json!("almost greedy"),
             ),
             (
+                vec!["--bridge-spacing", "local graph"],
+                json!("local graph"),
+            ),
+            (vec!["--bridge-spacing", "tile spans"], json!("tile spans")),
+            (
                 vec!["--bridge-spacing", "closest", "--bridge-min-angle", "60"],
                 json!("closest"),
             ),
@@ -371,5 +383,42 @@ mod tests {
         ])
         .is_err());
         assert!(Args::try_parse_from(["stencil", "--bridge-spacing", "invalid"]).is_err());
+    }
+
+    #[test]
+    fn local_graph_passes_are_configurable_and_bounded() {
+        let args = Args::try_parse_from(["stencil", "--local-graph-passes", "2"]).unwrap();
+        let graph = pipeline(&args, "image");
+        let bridges = graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "br")
+            .unwrap();
+        assert_eq!(bridges["params"]["local_graph_passes"], 2);
+        for value in ["0", "5"] {
+            assert!(Args::try_parse_from(["stencil", "--local-graph-passes", value]).is_err());
+        }
+    }
+
+    #[test]
+    fn chamfered_z_bridging_and_bridge_height_are_passed_to_the_graph() {
+        let args = Args::try_parse_from([
+            "stencil",
+            "--z-bridging",
+            "chamfered",
+            "--bridge-height",
+            "2.4",
+        ])
+        .unwrap();
+        let graph = pipeline(&args, "image");
+        let bridges = graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "br")
+            .unwrap();
+        assert_eq!(bridges["params"]["z_bridging"], "chamfered");
+        assert_eq!(bridges["params"]["bridge_height_mm"], 2.4);
     }
 }
