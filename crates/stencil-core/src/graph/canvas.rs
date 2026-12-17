@@ -415,6 +415,7 @@ fn compose(
             Value::Shapes(Rc::new(Shapes {
                 w: cw,
                 h: ch,
+                width_mm: None,
                 loops,
             })),
         ));

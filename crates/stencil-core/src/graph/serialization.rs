@@ -13,6 +13,11 @@ impl Value {
                 Ok(("image/png", png(m.w, m.h, image::ColorType::L8, &px)?))
             }
             Value::Shapes(s) => Ok(("image/svg+xml", s.to_svg().into_bytes())),
+            Value::Regions(r) => Ok(("image/svg+xml", r.to_svg().into_bytes())),
+            Value::Pattern(p) => Ok((
+                "image/svg+xml",
+                crate::vector_tones::pattern_svg(p)?.into_bytes(),
+            )),
             Value::Solid(s) => Ok(("model/stl", s.stl.clone())),
             Value::Tiles(l) => match l.preview_svg() {
                 Some(svg) => Ok(("image/svg+xml", svg.into_bytes())),
@@ -56,8 +61,10 @@ impl Value {
                 json!({"kind": "mask", "width": m.w, "height": m.h, "coverage": (cov * 1e4).round() / 1e4})
             }
             Value::Shapes(s) => {
-                json!({"kind": "shapes", "width": s.w, "height": s.h, "loops": s.loops.len(), "segments": s.segment_count()})
+                json!({"kind": "shapes", "width": s.w, "height": s.h, "width_mm": s.width_mm, "loops": s.loops.len(), "segments": s.segment_count()})
             }
+            Value::Regions(r) => r.info(),
+            Value::Pattern(p) => crate::vector_tones::pattern_info(p),
             Value::Solid(s) => {
                 json!({"kind": "solid", "stats": s.stats, "bytes": s.stl.len(), "tiles": []})
             }

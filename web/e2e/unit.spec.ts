@@ -7,12 +7,62 @@ import { badgesFor, badgesForNode } from '../src/badges'
 import { api, type NodeType } from '../src/api'
 import CatalogueLabel from '../src/CatalogueLabel'
 import CommandPalette, { paletteItems, type PaletteAction } from '../src/CommandPalette'
-import { canLink, portText, portTitle } from '../src/ports'
+import { canLink, orderedPorts, portText, portTitle } from '../src/ports'
 import { etaSeconds, formatEta, nodeStarts } from '../src/eta'
 import { applyDrag, checkPocket, checkSeam, hitTest, isEmpty, parseEdits, stringify } from '../src/layoutEdit'
 import type { LayoutInfo } from '../src/layoutEdit'
 import { migrateProject } from '../src/migrate'
 import { ancestorsOf, plan, splitPlan } from '../src/plan'
+import { assignColour, mergeColours, parseColourMap, phaseAfterDrag, type ColourRegionsInfo } from '../src/colourRegions'
+import RegionView from '../src/RegionView'
+import { backendUrl, chatMessages, customWorkflow, imageSettings, imageSourceGraph, parseWorkflow } from '../src/aiImage'
+
+test('AI image settings reject unsafe URLs and invalid generation sizes or seeds', () => {
+  expect(backendUrl('http://localhost:8188/')).toBe('http://localhost:8188')
+  expect(backendUrl('https://images.example/api/')).toBe('https://images.example/api')
+  for (const url of ['file:///tmp/image', 'https://key@images.example', 'https://images.example?key=secret'])
+    expect(() => backendUrl(url)).toThrow()
+  for (const params of [{ width: 513 }, { height: 128 }, { seed: -2 }, { seed: '' }, { steps: 0 }, { prompt: '' }])
+    expect(() => imageSettings({ prompt: 'fern', ...params })).toThrow()
+  expect(imageSettings({ prompt: 'fern', width: 512, height: 768, seed: 0 })).toMatchObject({ width: 512, height: 768, seed: 0 })
+  expect(() => chatMessages([{ role: 'system', content: 'untrusted' }])).toThrow('Invalid AI chat history')
+})
+
+test('ComfyUI custom workflows take placeholders or bind the sampler, and reject editor-format files', () => {
+  const api = {
+    '1': { class_type: 'CLIPTextEncode', inputs: { text: 'old', clip: ['9', 0] } },
+    '2': { class_type: 'EmptyLatentImage', inputs: { width: 1, height: 2, batch_size: 1 } },
+    '3': { class_type: 'KSampler', inputs: { positive: ['1', 0], latent_image: ['2', 0], seed: 1, steps: 1 } },
+    '4': { class_type: 'SaveImage', inputs: { images: ['3', 0] } },
+  }
+  const base = { backend: 'comfyui', url: 'http://ai.test', model: '', prompt: 'a fern', width: 512, height: 768, seed: 7, steps: 9 } as const
+  const bound = customWorkflow({ ...base, workflow: parseWorkflow(JSON.stringify(api)) })
+  expect(bound.output).toBe('4')
+  expect(bound.prompt['1']).toMatchObject({ inputs: { text: 'a fern' } })
+  expect(bound.prompt['2']).toMatchObject({ inputs: { width: 512, height: 768 } })
+  expect(bound.prompt['3']).toMatchObject({ inputs: { seed: 7, steps: 9 } })
+  const marked = { ...api, '1': { class_type: 'CLIPTextEncode', inputs: { text: 'style, {{prompt}}' } }, '3': { ...api['3'], inputs: { ...api['3'].inputs, steps: '{{steps}}' } } }
+  const filled = customWorkflow({ ...base, workflow: parseWorkflow(JSON.stringify(marked)) })
+  expect(filled.prompt['1']).toMatchObject({ inputs: { text: 'style, a fern' } })
+  expect(filled.prompt['3']).toMatchObject({ inputs: { steps: 9 } })
+  expect(() => parseWorkflow(JSON.stringify({ nodes: [], links: [] }))).toThrow('Export (API)')
+  expect(() => customWorkflow({ ...base, workflow: parseWorkflow(JSON.stringify({ '1': api['4'] })) })).toThrow('Cannot find the prompt')
+})
+
+test('AI graph evaluation uses only the saved image, never prompts or backend settings', () => {
+  const graph = {
+    nodes: [
+      { id: 'ai', type: 'ai_image', params: { image_id: 'stored-png', prompt: 'fern', url: 'http://server', messages: [{ role: 'user', content: 'change' }] } },
+      { id: 'mask', type: 'threshold', params: {} },
+    ],
+    edges: [{ from: ['ai', 'image'] as [string, string], to: ['mask', 'image'] as [string, string] }],
+  }
+  const evaluated = imageSourceGraph(graph)
+  expect(evaluated.nodes[0]).toEqual({ id: 'ai', type: 'source', params: { image_id: 'stored-png', resolution_percent: 100 } })
+  expect(evaluated.edges).toEqual(graph.edges)
+  expect(graph.nodes[0].type).toBe('ai_image')
+  expect(evaluated.nodes[1]).toBe(graph.nodes[1])
+})
 
 const studioNode = (id: string, type: string, params: Record<string, unknown> = {}, x = 0, y = 0): StudioNode => ({
   id, type: 'studio', position: { x, y }, data: { type, params },
@@ -20,6 +70,95 @@ const studioNode = (id: string, type: string, params: Record<string, unknown> = 
 
 const edge = (source: string, sourceHandle: string, target: string, targetHandle: string): Edge => ({
   id: `${source}.${sourceHandle}->${target}.${targetHandle}`, source, sourceHandle, target, targetHandle,
+})
+
+test('colour merges survive reload and merge existing aliases without cycles', () => {
+  const first = mergeColours('', ['#111111', '#222222'], '#222222')
+  const reloaded = JSON.parse(JSON.stringify({ merges: first }))
+  const next = mergeColours(reloaded.merges, ['#222222', '#333333'], '#333333')
+  expect(parseColourMap(next)).toEqual({ '#111111': '#333333', '#222222': '#333333' })
+  expect(parseColourMap(mergeColours(next, ['#333333', '#111111'], '#111111')))
+    .toEqual({ '#222222': '#111111', '#333333': '#111111' })
+})
+
+test('per-colour pattern overrides preserve neighbours and support explicit auto and reset', () => {
+  let saved = assignColour('', '#111111', { kind: 'lines', member_mm: 0.8 })
+  saved = assignColour(saved, '#eeeeee', { kind: 'empty' })
+  saved = assignColour(saved, '#111111', { size_mode: 'paint coverage', coverage_pct: 35 })
+  const automatic = assignColour(saved, '#111111', { kind: 'auto' })
+  expect(parseColourMap(automatic)).toEqual({
+    '#111111': { kind: 'auto', member_mm: 0.8, size_mode: 'paint coverage', coverage_pct: 35 },
+    '#eeeeee': { kind: 'empty' },
+  })
+
+  expect(parseColourMap(assignColour(automatic, '#111111', null))).toEqual({ '#eeeeee': { kind: 'empty' } })
+})
+
+test('pattern origin drags use rotated local physical axes and respect the editable range', () => {
+  expect(phaseAfterDrag(90, 2, 3, 10, 0)).toEqual({ phase_x_mm: 2, phase_y_mm: -7 })
+  expect(phaseAfterDrag(0, 49, -49, 5, -5)).toEqual({ phase_x_mm: 50, phase_y_mm: -50 })
+})
+
+test('vector region selection highlights every boundary of the selected colour', () => {
+  const info: ColourRegionsInfo = {
+    kind: 'regions', width: 100, height: 50, width_mm: 200, height_mm: 100,
+    colours: [{ id: '#112233', hex: '#112233', area_mm2: 100, regions: 2 }],
+    regions: [{ colour: '#112233', path: 'M0 0h10v10Z' }, { colour: '#112233', path: 'M20 0h10v10Z' }],
+  }
+  const markup = renderToStaticMarkup(createElement(RegionView, { info, selected: ['#112233'], onSelect: () => {} }))
+  expect(markup.match(/aria-pressed="true"/g)).toHaveLength(2)
+  expect(markup.match(/pointer-events="none"/g)).toHaveLength(2)
+  expect(markup).toContain('200.0 × 100.0 mm')
+  expect(markup).toContain('Authoritative vector colour boundaries')
+})
+
+test('region controls expose only the active sizing mode and retain merge reset after a failed run', async () => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } })
+  try {
+    const { default: ColourRegionPanel } = await import('../src/ColourRegionPanel')
+    const params: NodeType['params'] = [
+      { name: 'default_kind', label: 'Default kind', kind: 'choice', default: 'auto', choices: ['auto', 'solid', 'empty', 'lines', 'native test lattice'] },
+      { name: 'size_mode', label: 'Size mode', kind: 'choice', default: 'member width', choices: ['member width', 'paint coverage'] },
+      { name: 'member_mm', label: 'Member width (mm)', kind: 'float', default: 0.6 },
+      { name: 'coverage_pct', label: 'Paint coverage (%)', kind: 'float', default: 25 },
+    ]
+    const type: NodeType = { id: 'vector_tone_patterns', label: 'Apply vector tone patterns', stage: 'trace', inputs: [], outputs: [], params, doc: '' }
+    const node = studioNode('patterns', type.id, {
+      size_mode: 'member width',
+      assignments: JSON.stringify({ '#112233': { kind: 'lines', size_mode: 'paint coverage' } }),
+    })
+    const markup = renderToStaticMarkup(createElement(ColourRegionPanel, {
+      node, type, info: null, selected: ['#112233'], onSelect: () => {},
+    }))
+    const selectedFields = markup.split('<legend>Selected')[1].split('</fieldset>')[0]
+    expect(selectedFields).toContain('Paint coverage')
+    expect(selectedFields).not.toContain('Member width')
+    expect(selectedFields).toContain('native test lattice')
+    const inherited = renderToStaticMarkup(createElement(ColourRegionPanel, {
+      node: studioNode('inherited', type.id, { default_kind: 'solid' }), type, info: null, selected: ['#112233'], onSelect: () => {},
+    }))
+    expect(inherited).toContain('<option value="solid" selected="">Open to paint</option>')
+    const failed = renderToStaticMarkup(createElement(ColourRegionPanel, {
+      node: studioNode('regions', 'colour_regions', { merges: '{"#112233":"#445566"}' }),
+      type: { ...type, id: 'colour_regions', params: [] }, info: null, selected: [], onSelect: () => {},
+    }))
+    expect(failed).toContain('>Reset merges</button>')
+    const preserve = renderToStaticMarkup(createElement(ColourRegionPanel, {
+      node: studioNode('shading', 'colour_regions', { mode: 'preserve shading' }),
+      type: { ...type, id: 'colour_regions', params: [
+        { name: 'flatten', label: 'Flatten shading', kind: 'float', default: 2 },
+        { name: 'edge_sensitivity', label: 'Boundary colour tolerance', kind: 'float', default: 30 },
+        { name: 'width_mm', label: 'Artwork width', kind: 'float', default: 184 },
+      ] }, info: null, selected: [], onSelect: () => {},
+    }))
+    expect(preserve).not.toContain('Flatten shading')
+    expect(preserve).not.toContain('Boundary colour tolerance')
+    expect(preserve).toContain('Artwork width')
+  } finally {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
 })
 
 const rollUpSeams: NodeType = {
@@ -148,6 +287,32 @@ test('roll-up seams ports describe body, parts, stiffeners and optional solid wi
   expect(canLink('mask', 'body')).toBe(false)
 })
 
+test('port presentation keeps primary data first without mutating catalogue order or calling alternatives optional', () => {
+  const inputs = [{ name: 'support', required: false }, { name: 'image', required: true }]
+  expect(orderedPorts('example', 'in', inputs).map((p) => p.name)).toEqual(['image', 'support'])
+  expect(inputs.map((p) => p.name)).toEqual(['support', 'image'])
+  expect(orderedPorts('roll_up_seams', 'out', rollUpSeams.outputs).map((p) => p.name)).toEqual(['parts', 'solid', 'stiffeners'])
+  const alternative = portTitle('vector_stencil', 'in', 'tiles', 'tiles', false)
+  expect(alternative).toContain('Alternative input')
+  expect(alternative).not.toContain('Optional')
+})
+
+test('node status distinguishes previous results from completed nodes while other work is running', async () => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } })
+  try {
+    const { runSummary } = await import('../src/NodeActions')
+    expect(runSummary({ state: 'done', ms: 1234 }, true)).toBe('done · 1.2 s')
+    expect(runSummary({ state: 'done', key: 'old', stale: true }, true)).toBe('waiting to update · showing previous result')
+    expect(runSummary({ state: 'done', key: 'old', stale: true })).toBe('out of date · showing previous result')
+    expect(runSummary({ state: 'running', key: 'old', progress: 0.42, message: 'Building mesh' }))
+      .toBe('updating · 42% · showing previous result · Building mesh')
+  } finally {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
 test('roll-up and hinge metadata warnings become readiness findings for solids, parts and individual tiles', () => {
   const warning = (text: string) => ({ level: 'warn', text })
   expect(badgesFor('roll_up_seams', {}, { kind: 'solid', stats: { roll_up: { warnings: ['Check rails'] } } }))
@@ -234,8 +399,33 @@ test('planning includes dependencies of requested targets and orders ready work 
     { from: ['quick', 'out'], to: ['target', 'right'] },
   ] as const
   expect(plan(nodes, edges as never, ['target'], { slow: 90, quick: 10 })).toEqual(['source', 'quick', 'slow', 'target'])
+  expect(plan(nodes, edges as never, ['quick'])).toEqual(['source', 'quick'])
   expect(ancestorsOf('target', edges as never)).toEqual(new Set(['target', 'slow', 'quick', 'source']))
   expect(plan(nodes, [...edges, { from: ['target', 'out'], to: ['slow', 'cycle'] }] as never, ['target'])).toBeNull()
+})
+
+test('a preview run targets only its node and closing it allows a full run', async () => {
+  const { runGraph, useStudio } = await import('../src/store')
+  const originalRun = api.run
+  const calls: (string[] | undefined)[] = []
+  api.run = async (_graph, targets) => {
+    calls.push(targets)
+    return { status: 'done', log: [] }
+  }
+  try {
+    useStudio.setState({
+      nodes: [studioNode('source', 'source'), studioNode('work', 'trace'), studioNode('next', 'stencil')],
+      edges: [edge('source', 'image', 'work', 'image'), edge('work', 'shapes', 'next', 'shapes')],
+      runs: {}, bench: 'work', error: null,
+    })
+    await runGraph()
+    useStudio.setState({ bench: null })
+    await runGraph()
+    expect(calls).toEqual([['work'], undefined])
+  } finally {
+    api.run = originalRun
+    useStudio.setState({ nodes: [], edges: [], runs: {}, bench: null, busy: false, error: null })
+  }
 })
 
 test('split planning balances exclusive branches and avoids splitting an unpriced first run', () => {

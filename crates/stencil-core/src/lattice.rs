@@ -64,12 +64,24 @@ const SIZE: usize = 384;
 
 struct Drawing {
     pixels: Vec<bool>,
+    paths: Option<Vec<(Vec<[f64; 2]>, bool)>>,
+    curve_steps: usize,
 }
 
 impl Drawing {
     fn new() -> Self {
         Self {
             pixels: vec![false; SIZE * SIZE],
+            paths: None,
+            curve_steps: 96,
+        }
+    }
+
+    fn vector(curve_steps: usize) -> Self {
+        Self {
+            pixels: Vec::new(),
+            paths: Some(Vec::new()),
+            curve_steps,
         }
     }
 
@@ -80,6 +92,10 @@ impl Drawing {
     }
 
     fn line(&mut self, a: (f64, f64), b: (f64, f64)) {
+        if let Some(paths) = &mut self.paths {
+            paths.push((vec![[a.0, a.1], [b.0, b.1]], false));
+            return;
+        }
         let steps =
             (((a.0 - b.0).abs().max((a.1 - b.1).abs()) * SIZE as f64 * 2.0).ceil() as usize).max(1);
         for i in 0..=steps {
@@ -89,6 +105,10 @@ impl Drawing {
     }
 
     fn path(&mut self, pts: &[(f64, f64)], closed: bool) {
+        if let Some(paths) = &mut self.paths {
+            paths.push((pts.iter().map(|p| [p.0, p.1]).collect(), closed));
+            return;
+        }
         for p in pts.windows(2) {
             self.line(p[0], p[1]);
         }
@@ -98,6 +118,16 @@ impl Drawing {
     }
 
     fn ellipse(&mut self, x: f64, y: f64, rx: f64, ry: f64) {
+        if self.paths.is_some() {
+            let pts: Vec<_> = (0..self.curve_steps)
+                .map(|i| {
+                    let a = 2.0 * PI * i as f64 / self.curve_steps as f64;
+                    (x + rx * a.cos(), y + ry * a.sin())
+                })
+                .collect();
+            self.path(&pts, true);
+            return;
+        }
         let mut last = (x + rx, y);
         for i in 1..=96 {
             let a = 2.0 * PI * i as f64 / 96.0;
@@ -118,6 +148,16 @@ impl Drawing {
     }
 
     fn wave(&mut self, y: f64, amplitude: f64, phase: f64) {
+        if self.paths.is_some() {
+            let pts: Vec<_> = (0..=self.curve_steps)
+                .map(|i| {
+                    let x = i as f64 / self.curve_steps as f64;
+                    (x, y + amplitude * (2.0 * PI * x + phase).sin())
+                })
+                .collect();
+            self.path(&pts, false);
+            return;
+        }
         let mut last = (0.0, y + amplitude * phase.sin());
         for i in 1..=96 {
             let x = i as f64 / 96.0;
@@ -228,6 +268,20 @@ impl Drawing {
         if a.0 > b.0 || (a.0 == b.0 && a.1 > b.1) {
             std::mem::swap(&mut a, &mut b);
         }
+        if self.paths.is_some() {
+            let pts: Vec<_> = (0..=self.curve_steps)
+                .map(|i| {
+                    let t = i as f64 / self.curve_steps as f64;
+                    let bend = amount * (PI * t).sin();
+                    (
+                        a.0 + (b.0 - a.0) * t - (b.1 - a.1) * bend,
+                        a.1 + (b.1 - a.1) * t + (b.0 - a.0) * bend,
+                    )
+                })
+                .collect();
+            self.path(&pts, false);
+            return;
+        }
         let mut last = a;
         for i in 1..=24 {
             let t = i as f64 / 24.0;
@@ -288,8 +342,7 @@ impl Drawing {
     }
 }
 
-fn draw(index: usize) -> Drawing {
-    let mut d = Drawing::new();
+fn draw_on(index: usize, mut d: Drawing) -> Drawing {
     match index {
         0 => d.hex(),
         1 => d.grid(),
@@ -556,6 +609,27 @@ fn draw(index: usize) -> Drawing {
         _ => unreachable!("invalid lattice index"),
     }
     d
+}
+
+fn draw(index: usize) -> Drawing {
+    draw_on(index, Drawing::new())
+}
+
+/// Native centreline paths in unit-cell coordinates, without bitmap sampling.
+pub(crate) fn vector_paths(
+    name: &str,
+    curve_steps: usize,
+) -> Result<Vec<(Vec<[f64; 2]>, bool)>, String> {
+    let index = LATTICES
+        .iter()
+        .position(|&n| n == name)
+        .ok_or_else(|| format!("unknown lattice: {name}"))?;
+    if matches!(index, 36..=38 | 45 | 46 | 48) {
+        return Err(format!(
+            "lattice '{name}' uses raster decoration and is unsupported in vector output"
+        ));
+    }
+    Ok(draw_on(index, Drawing::vector(curve_steps)).paths.unwrap())
 }
 
 fn distance_transform(input: &[f64]) -> Vec<f64> {

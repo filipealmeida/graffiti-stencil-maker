@@ -1,10 +1,8 @@
-import { useState } from 'react'
 import type { NodeType } from './api'
 import { useStudio, type StudioNode } from './store'
 import { tonePalette } from './tonePalette'
 
-export default function LatticePanel({ node, type }: { node: StudioNode; type: NodeType }) {
-  const [target, setTarget] = useState('default')
+export default function LatticePanel({ node, type, target, onTargetChange }: { node: StudioNode; type: NodeType; target: string; onTargetChange: (target: string) => void }) {
   const setParam = useStudio((s) => s.setParam)
   const runKey = useStudio((s) => s.runs[node.id]?.key)
   const palette = tonePalette(node, runKey)
@@ -26,7 +24,7 @@ export default function LatticePanel({ node, type }: { node: StudioNode; type: N
       <h3>Lattice patterns</h3>
       <p className="mut">Examples use 25% paint coverage, except checker, solid and empty. Choose a pattern to apply it.</p>
       <label className="lattice-target">Apply to
-        <select value={visibleTarget} onChange={(e) => setTarget(e.target.value)}>
+        <select value={visibleTarget} onChange={(e) => onTargetChange(e.target.value)}>
           <option value="default">Default for all colours</option>
           {Array.from({ length: palette?.length ?? 10 }, (_, i) => <option key={i} value={String(i + 1)}>Colour {i + 1}{palette ? ` (${palette[i].hex})` : ''}</option>)}
         </select>

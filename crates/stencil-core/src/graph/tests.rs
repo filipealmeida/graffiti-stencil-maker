@@ -83,6 +83,62 @@ fn reduced_colours_can_be_cleaned_before_tone_patterns() {
 }
 
 #[test]
+fn vector_colour_workflow_preserves_physical_scale_and_exports_a_manifold_stl() {
+    let mut engine = Engine::new();
+    let image = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#ffffff"/><rect x="4" y="4" width="32" height="12" fill="#222222"/></svg>"##;
+    let id = engine.add_image(image.to_vec()).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut graph = json!({
+        "nodes": [
+            {"id":"source","type":"source","params":{"image_id":id,"resolution":40}},
+            {"id":"regions","type":"colour_regions","params":{"width_mm":40,"flatten":0,"min_area_mm2":0}},
+            {"id":"pattern","type":"lattice_pattern","params":{"kind":"re-entrant hexagon","cell_mm":5,"member_mm":0.8,"angle":30}},
+            {"id":"tones","type":"vector_tone_patterns","params":{}},
+            {"id":"plate","type":"vector_stencil","params":{"width_mm":200,"margin_mm":4,"thickness_mm":2}}
+        ],
+        "edges":[
+            {"from":["source","image"],"to":["regions","image"]},
+            {"from":["regions","regions"],"to":["tones","regions"]},
+            {"from":["pattern","pattern"],"to":["tones","pattern"]},
+            {"from":["tones","shapes"],"to":["plate","shapes"]}
+        ]
+    });
+    let result = engine.run(&graph, None, &|| 0.0);
+    assert_eq!(result["nodes"]["plate"]["state"], "done", "{result}");
+    let key = result["nodes"]["plate"]["key"].as_str().unwrap();
+    let Some(Value::Solid(solid)) = engine.value(key, "solid") else {
+        panic!("no solid")
+    };
+    let mesh = crate::mesh::Mesh::from_stl(&solid.stl).unwrap();
+    assert!(mesh.is_watertight() && mesh.is_edge_manifold());
+    let (lo, hi) = mesh.bounds();
+    assert!((hi[0] - lo[0] - 48.0).abs() < 0.001);
+    assert!((hi[1] - lo[1] - 28.0).abs() < 0.001);
+    let key = result["nodes"]["tones"]["key"].as_str().unwrap();
+    let value = engine.value(key, "shapes").unwrap();
+    assert_eq!(value.info()["width_mm"], 40.0);
+    assert!(String::from_utf8(value.encode().unwrap().1)
+        .unwrap()
+        .contains("width=\"40mm\""));
+
+    graph["edges"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e["to"] != json!(["tones", "pattern"]));
+    graph["nodes"][3]["params"] = json!({"default_kind":"empty"});
+    let result = engine.run(&graph, None, &|| 0.0);
+    assert_eq!(result["nodes"]["plate"]["state"], "done", "{result}");
+    let key = result["nodes"]["plate"]["key"].as_str().unwrap();
+    let Some(Value::Solid(solid)) = engine.value(key, "solid") else {
+        panic!("no full plate")
+    };
+    let mesh = crate::mesh::Mesh::from_stl(&solid.stl).unwrap();
+    assert!(mesh.is_watertight() && mesh.is_edge_manifold());
+}
+
+#[test]
 fn tone_patterns_default_and_override_extreme_colours() {
     let mut e = Engine::new();
     let id = e.add_image(test_png()).unwrap()["id"]
@@ -99,17 +155,23 @@ fn tone_patterns_default_and_override_extreme_colours() {
     let result = e.run(&graph, None, &|| 0.0);
     assert_eq!(result["nodes"]["t"]["state"], "done", "{result}");
     let key = result["nodes"]["t"]["key"].as_str().unwrap();
-    let Some(Value::Mask(default)) = e.value(key, "mask") else { panic!("missing mask") };
+    let Some(Value::Mask(default)) = e.value(key, "mask") else {
+        panic!("missing mask")
+    };
     assert!(default.paint[60 * 120 + 95]);
     assert!(!default.paint[0]);
 
     graph["nodes"][1]["params"]["lattice_invert_1"] = json!(true);
     let result = e.run(&graph, None, &|| 0.0);
     let key = result["nodes"]["t"]["key"].as_str().unwrap();
-    let Some(Value::Mask(inverted)) = e.value(key, "mask") else { panic!("missing mask") };
+    let Some(Value::Mask(inverted)) = e.value(key, "mask") else {
+        panic!("missing mask")
+    };
     assert!(!inverted.paint[60 * 120 + 95]);
     assert!(!inverted.paint[0]);
-    let Some(Value::Layout(palette)) = e.value(key, "palette") else { panic!("missing palette") };
+    let Some(Value::Layout(palette)) = e.value(key, "palette") else {
+        panic!("missing palette")
+    };
     assert_eq!(palette["colours"], json!([[0, 0, 0], [255, 255, 255]]));
 
     graph["nodes"][1]["params"] = json!({
@@ -119,7 +181,9 @@ fn tone_patterns_default_and_override_extreme_colours() {
     let result = e.run(&graph, None, &|| 0.0);
     assert_eq!(result["nodes"]["t"]["state"], "done", "{result}");
     let key = result["nodes"]["t"]["key"].as_str().unwrap();
-    let Some(Value::Mask(lattices)) = e.value(key, "mask") else { panic!("missing mask") };
+    let Some(Value::Mask(lattices)) = e.value(key, "mask") else {
+        panic!("missing mask")
+    };
     assert!(!lattices.paint[60 * 120 + 95]);
     assert!(lattices.paint[0]);
 }
@@ -135,9 +199,18 @@ fn legacy_tone_settings_migrate_to_numbered_colours() {
         "edges": []
     });
     let migrated = migrate::migrate(&graph);
-    assert_eq!(migrated["nodes"][0]["params"], json!({"lattice_kind_2": "dots", "lattice_spacing_2": 3.0, "lattice_cover_2": 40}));
-    assert_eq!(migrated["nodes"][1]["params"], json!({"lattice_default": "crosshatch"}));
-    assert_eq!(migrated["nodes"][2]["params"], json!({"lattice_kind_2": "hexagon"}));
+    assert_eq!(
+        migrated["nodes"][0]["params"],
+        json!({"lattice_kind_2": "dots", "lattice_spacing_2": 3.0, "lattice_cover_2": 40})
+    );
+    assert_eq!(
+        migrated["nodes"][1]["params"],
+        json!({"lattice_default": "crosshatch"})
+    );
+    assert_eq!(
+        migrated["nodes"][2]["params"],
+        json!({"lattice_kind_2": "hexagon"})
+    );
     assert_eq!(migrate::migrate(&migrated), migrated);
 }
 

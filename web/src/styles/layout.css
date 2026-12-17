@@ -125,13 +125,13 @@ header .sep {
 header button.on,
 .tabs .on,
 .help-toggle[aria-pressed="true"] {
-  border-color: var(--trace) !important;
-  color: var(--trace);
+  border-color: var(--acc) !important;
+  color: var(--acc);
 }
 .primary,
 .btn.primary {
-  background: var(--trace);
-  border-color: var(--trace);
+  background: var(--acc);
+  border-color: var(--acc);
   color: #06121f;
   font-weight: 600;
 }
@@ -383,8 +383,8 @@ header > .pal.project .menu.pmenu {
 }
 @media (max-width: 1000px) {
   .inspector {
-    position: fixed;
-    top: 48px;
+    position: absolute;
+    top: 0;
     right: 0;
     bottom: 0;
     z-index: 40;
@@ -423,15 +423,6 @@ header > .pal.project .menu.pmenu {
   @media (max-width: 700px) {
     .bench-mesh {
       inset: 4px;
-    }
-    .bench-mesh .bench-head {
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-    .bench-mesh .bench-head h2 {
-      flex: 1;
-      min-width: 0;
-      overflow-wrap: anywhere;
     }
     .bench-mesh .bench-body {
       flex-direction: column;

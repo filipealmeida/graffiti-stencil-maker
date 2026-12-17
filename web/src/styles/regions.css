@@ -1,0 +1,17 @@
+.region-view { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; }
+.region-view > svg { width: 100%; flex: 1; min-height: 0; touch-action: none; user-select: none; }
+.region-view path[role="button"] { cursor: pointer; }
+.region-view path[role="button"]:focus-visible { outline: none; stroke: var(--acc); stroke-width: 3px; vector-effect: non-scaling-stroke; }
+.region-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; }
+.region-tools span, .region-view > p { font-size: 11px; padding: 0 8px; }
+.region-palette { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+.region-palette button { display: flex; align-items: center; text-align: left; gap: 8px; padding: 8px; }
+.region-palette button[aria-pressed="true"] { outline: 2px solid var(--acc); outline-offset: -2px; }
+.region-palette small { margin-left: auto; opacity: .7; font-size: 10px; }
+.region-palette .tone-swatch { flex-shrink: 0; }
+.colour-region-panel h3 { margin-top: 16px; }
+.colour-region-panel details { margin: 16px 0; }
+.colour-region-panel .btn { margin: 4px 4px 4px 0; }
+.physical-width-note { border-left: 3px solid var(--acc); padding: 8px; font-size: 12px; }
+.region-navigation { display: flex; flex-wrap: wrap; gap: 5px; }
+@media (max-width: 800px) { .region-navigation { order: 4; width: 100%; } }

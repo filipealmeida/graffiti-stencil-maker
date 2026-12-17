@@ -126,6 +126,7 @@ function Canvas() {
     return [[x0 - m, y0 - m], [x1 + m, y1 + m]];
   }, [s.nodes]);
   const bar = useRef<HTMLDivElement>(null);
+  const allButton = useRef<HTMLButtonElement>(null);
   const tpl = useRef<HTMLDivElement>(null);
   const pm = useRef<HTMLDivElement>(null);
   const sliding = useRef(false);
@@ -140,6 +141,13 @@ function Canvas() {
     setPmenu(false)
     setCmdOpen((open) => !open)
   }, [])
+  const [, setMenuViewport] = useState(0);
+  useEffect(() => {
+    if (menu !== "all") return;
+    const resize = () => setMenuViewport((v) => v + 1);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [menu]);
   useStudioKeyboard(closeMenus, toggleCommandPalette)
   useEffect(() => {
     const away = (e: MouseEvent) => {
@@ -182,8 +190,8 @@ function Canvas() {
       const engine = e.version === b.version ? `engine ${e.version}` : `engine ${e.version} (page ${b.version}: stale cache?)`;
       const threads = e.n > 1 ? `${e.n} threads` : `single thread (${e.why})`;
       const msg = `Graffiti stencil studio v${b.version} · build ${b.build} (${b.commit}) · built ${b.time} · ${engine} · ${threads}`;
-      console.info(msg);
-      s.addLogs([{ ts: new Date().toISOString().slice(0, 23), ms: null, t: Date.now(), level: "info", node: "", type: "studio", msg }]);
+      console.info(`${new Date().toISOString()} [info] ${msg}`);
+      s.addLogs([{ ts: new Date().toISOString(), ms: null, t: Date.now(), level: "info", node: "", type: "studio", msg }]);
     }).catch(() => {});
   }, []);
 
@@ -309,10 +317,23 @@ function Canvas() {
       if (dx || dy) rf.setViewport({ x: x + dx, y: y + dy, zoom }, { duration: 250 });
     }, 120);
   };
-  // fill each column to the height the page allows, then start the next one
-  const menuStyle = (n: number) => {
-    const rows = Math.max(4, Math.floor((window.innerHeight - 70) / 56));
+  // Match the stage menu's 64px rows, 4px gaps, and 14px border/padding.
+  const stageMenuStyle = (n: number) => {
+    const rows = Math.max(1, Math.floor((window.innerHeight - 66) / 68));
     return { "--rows": Math.min(n, rows) } as React.CSSProperties;
+  };
+  const allMenuStyle = (n: number) => {
+    const left = allButton.current?.getBoundingClientRect().left ?? 8;
+    const top = (allButton.current?.parentElement?.getBoundingClientRect().top ?? 6) + 30;
+    const height = Math.min(window.innerHeight - top, window.innerHeight - 56);
+    const rows = Math.max(1, Math.min(n, Math.floor((height - 10) / 68)));
+    const columns = Math.max(1, Math.ceil(n / rows));
+    const width = Math.min(window.innerWidth - 16, columns * 220 + (columns - 1) * 4 + 14);
+    return {
+      "--rows": rows,
+      "--column-width": `${(width - 14 - (columns - 1) * 4) / columns}px`,
+      left: `${Math.min(0, window.innerWidth - 8 - width - left)}px`,
+    } as React.CSSProperties;
   };
   const templates = [
     [
@@ -321,8 +342,8 @@ function Canvas() {
       s.starter,
     ],
     [
-      "Colour tones",
-      "image → reduce colours → tone patterns → stencil. For pictures with shades.",
+      "Colour regions",
+      "image → vector colour regions → physical tone patterns → vector stencil. Edit colours directly on the artwork.",
       s.colourStarter,
     ],
     [
@@ -421,7 +442,7 @@ function Canvas() {
                 + {STAGE_LABEL[st]}
               </button>
               {menu === st && (
-                <div className="menu" style={menuStyle(stageNodes(st).length)}>
+                <div className="menu stage-menu" style={stageMenuStyle(stageNodes(st).length)}>
                   {stageNodes(st).map((t) => (
                     <button
                       key={t.id}
@@ -438,6 +459,7 @@ function Canvas() {
           ))}
           <div className="pal">
             <button
+              ref={allButton}
               className={menu === "all" ? "on" : ""}
               aria-haspopup="true"
               aria-expanded={menu === "all"}
@@ -447,7 +469,7 @@ function Canvas() {
               + All
             </button>
             {menu === "all" && (
-              <div className="menu" style={menuStyle(popular.length)}>
+              <div className="menu stage-menu all-menu" style={allMenuStyle(popular.length)}>
                 {popular.map((t) => {
                   const n = s.usage[t.id] ?? 0;
                   return (
@@ -741,6 +763,9 @@ function Canvas() {
 /** The names nodes had before the verb/noun rename, so the palette still finds them. */
 const FORMER_NAMES: Record<string, string> = {
   tone_patterns: "Tone patterns",
+  colour_regions: "Build colour regions",
+  vector_tone_patterns: "Apply vector tone patterns",
+  lattice_pattern: "Vector lattice pattern",
   morphology: "Morphology",
   shapes_to_mask: "Shapes to mask",
   pads: "Pads & mounting holes",

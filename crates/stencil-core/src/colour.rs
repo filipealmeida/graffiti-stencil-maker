@@ -4,7 +4,7 @@ use crate::graph::{Mask, RgbImage};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
-fn srgb_to_lab(rgb: [u8; 3]) -> [f32; 3] {
+pub(crate) fn srgb_to_lab(rgb: [u8; 3]) -> [f32; 3] {
     let lin = |c: u8| {
         let c = c as f32 / 255.0;
         if c > 0.04045 {
@@ -730,7 +730,21 @@ pub struct LatticeParams {
     pub tones: Vec<LatticeTone>,
 }
 
-/// The extreme colours default to solid and empty; intermediate colours get lattices.
+fn automatic_lattice_kind(rank: usize, colour_count: usize) -> &'static str {
+    if rank == 0 {
+        "solid"
+    } else if rank + 1 == colour_count {
+        "empty"
+    } else {
+        crate::lattice::LATTICES[(rank - 1) % crate::lattice::LATTICES.len()]
+    }
+}
+
+fn automatic_paint_coverage(brightness: f64) -> f64 {
+    0.1 + 0.8 * brightness
+}
+
+/// Dark colours open fully, light colours retain material, and intermediate colours are latticed.
 pub fn lattice_patterns(img: &RgbImage, p: &LatticeParams) -> Result<Toned, String> {
     let (colours, tone_idx) = palette_of(img, p.invert);
     if colours.len() > MAX_RUNGS + 2 {
@@ -759,15 +773,7 @@ pub fn lattice_patterns(img: &RgbImage, p: &LatticeParams) -> Result<Toned, Stri
             .map(|t| t.kind.as_str())
             .filter(|s| *s != "auto")
             .or_else(|| (p.default_kind != "auto").then_some(p.default_kind.as_str()))
-            .unwrap_or_else(|| {
-                if r == 0 {
-                    "solid"
-                } else if r == colours.len() - 1 {
-                    "empty"
-                } else {
-                    crate::lattice::LATTICES[(r - 1) % crate::lattice::LATTICES.len()]
-                }
-            });
+            .unwrap_or_else(|| automatic_lattice_kind(r, colours.len()));
         let brightness = luminance(*colour) / 255.0;
         let brightness = if p.invert {
             1.0 - brightness
@@ -777,7 +783,7 @@ pub fn lattice_patterns(img: &RgbImage, p: &LatticeParams) -> Result<Toned, Stri
         let mut coverage = tone
             .map(|t| t.cover_pct / 100.0)
             .filter(|&c| c > 0.0)
-            .unwrap_or(0.1 + 0.8 * brightness);
+            .unwrap_or_else(|| automatic_paint_coverage(brightness));
         let spacing = tone
             .map(|t| t.spacing_mm)
             .filter(|&s| s > 0.0)
@@ -1073,6 +1079,53 @@ mod tests {
         assert!((0..h).all(|y| (200..400).all(|x| inverted_extremes.mask.paint[y * w + x])));
         assert_eq!(&inverted_extremes.tones.rgb[..3], &[255, 255, 255]);
         assert_eq!(&inverted_extremes.tones.rgb[200 * 3..][..3], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn automatic_lattice_tones_leave_less_material_for_lighter_midtones() {
+        let (w, h) = (1000, 500);
+        let shades = [0, 64, 128, 192, 255];
+        let rgb = (0..h)
+            .flat_map(|_| {
+                (0..w).flat_map(|x| {
+                    let shade = shades[(x / 200).min(shades.len() - 1)];
+                    [shade; 3]
+                })
+            })
+            .collect();
+        let result = lattice_patterns(
+            &RgbImage { w, h, rgb },
+            &LatticeParams {
+                plate_width_mm: 1000.0,
+                invert: false,
+                default_kind: "auto".into(),
+                spacing_mm: 50.0,
+                angle: 0.0,
+                tones: vec![],
+            },
+        )
+        .unwrap();
+        let paint_fraction = |start: usize, end: usize| {
+            (0..h)
+                .flat_map(|y| (start..end).map(move |x| y * w + x))
+                .filter(|&i| result.mask.paint[i])
+                .count() as f64
+                / ((end - start) * h) as f64
+        };
+        assert!(result.notes[0].contains("solid"));
+        assert!(result.notes[1].contains(crate::lattice::LATTICES[0]));
+        assert!(result.notes[2].contains(crate::lattice::LATTICES[1]));
+        assert!(result.notes[3].contains(crate::lattice::LATTICES[2]));
+        assert!(result.notes[4].contains("empty"));
+        let coverage = [
+            paint_fraction(200, 400),
+            paint_fraction(400, 600),
+            paint_fraction(600, 800),
+        ];
+        assert!(
+            coverage[0] < coverage[1] && coverage[1] < coverage[2],
+            "brighter midtones should have more paint openings and less stencil material: {coverage:?}"
+        );
     }
 
     #[test]

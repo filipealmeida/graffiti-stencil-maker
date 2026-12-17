@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { applyDrag, checkPocket, checkSeam, hitTest, isEmpty, type Drag, type LayoutEdits, type LayoutInfo } from './layoutEdit'
@@ -16,10 +16,10 @@ export interface LayoutProps { info: LayoutInfo; edits: LayoutEdits; onCommit: (
 /** Lets Collage layers be dragged: their rectangles (canvas pixels, y down) are drawn over the preview. */
 export interface LayerBox { input: string; x: number; y: number; w: number; h: number; src?: string }
 export interface LayersProps { width: number; height: number; boxes: LayerBox[]; preview: boolean; editing: boolean; onEditing: (on: boolean) => void; selected?: string; onSelect: (input: string) => void; onMove: (input: string, dx: number, dy: number, now?: boolean) => void }
-interface Props { src: string; under?: string; kind: 'image' | 'mask'; blendInput?: boolean; layout?: LayoutProps; layers?: LayersProps }
+interface Props { src: string; under?: string; kind: 'image' | 'mask'; blendInput?: boolean; isolatedColour?: string; layout?: LayoutProps; layers?: LayersProps }
 
 /** Zoomable, pannable raster view. A mask can be laid over the image it was derived from. */
-export default function ImageView({ src, under, kind, blendInput, layout, layers }: Props) {
+export default function ImageView({ src, under, kind, blendInput, isolatedColour, layout, layers }: Props) {
   const [view, setView] = useState({ k: 1, x: 0, y: 0 })
   const { overlay, opacity, inputOpacity, snap, set: setPrefs } = usePrefs()
   const drag = useRef<{ x: number; y: number } | null>(null)
@@ -45,7 +45,7 @@ export default function ImageView({ src, under, kind, blendInput, layout, layers
   }
   const showUnder = !!under && kind === 'mask' && (blendInput || overlay)
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [imgs, setImgs] = useState<{ top?: HTMLImageElement; under?: HTMLImageElement }>({})
+  const [imgs, setImgs] = useState<{ src?: string; underSrc?: string; top?: HTMLImageElement; under?: HTMLImageElement }>({})
   const [box, setBox] = useState({ w: 0, h: 0 })
 
   // Drawn on a canvas the size of the panel: scaling a big element with CSS at high zoom makes a huge GPU layer that can blank the whole window.
@@ -61,9 +61,34 @@ export default function ImageView({ src, under, kind, blendInput, layout, layers
       }
       i.src = u
     })
-    Promise.all([load(src), showUnder ? load(under) : Promise.resolve(undefined)]).then(([top, u]) => alive && setImgs({ top, under: u }))
+    Promise.all([load(src), showUnder ? load(under) : Promise.resolve(undefined)]).then(([top, u]) => alive && setImgs({ src, underSrc: showUnder ? under : undefined, top, under: u }))
     return () => { alive = false }
   }, [src, under, showUnder])
+
+  const isolation = useMemo(() => {
+    if (!isolatedColour || imgs.src !== src || imgs.underSrc !== under) return null
+    const top = imgs.top, input = imgs.under
+    if (!top || !input) return { error: 'Could not load the images needed to isolate this colour.' }
+    if (top.naturalWidth !== input.naturalWidth || top.naturalHeight !== input.naturalHeight)
+      return { error: 'The mask and input picture sizes differ; run the node again to isolate a colour.' }
+    const result = document.createElement('canvas')
+    result.width = top.naturalWidth
+    result.height = top.naturalHeight
+    const g = result.getContext('2d')!
+    g.drawImage(input, 0, 0)
+    const colours = g.getImageData(0, 0, result.width, result.height).data
+    g.drawImage(top, 0, 0)
+    const mask = g.getImageData(0, 0, result.width, result.height)
+    const rgb = [1, 3, 5].map((i) => parseInt(isolatedColour.slice(i, i + 2), 16))
+    for (let i = 0; i < colours.length; i += 4) {
+      if (colours[i] !== rgb[0] || colours[i + 1] !== rgb[1] || colours[i + 2] !== rgb[2]) {
+        mask.data[i] = mask.data[i + 1] = mask.data[i + 2] = 205
+        mask.data[i + 3] = 255
+      }
+    }
+    g.putImageData(mask, 0, 0)
+    return { canvas: result }
+  }, [imgs, src, under, isolatedColour])
 
   // the layers' own pictures, so a dragged layer can be seen moving
   const srcs = (layers?.boxes ?? []).map((b) => b.src ?? '').join('|')
@@ -86,10 +111,11 @@ export default function ImageView({ src, under, kind, blendInput, layout, layers
 
   useEffect(() => {
     const c = canvas.current, top = imgs.top
-    if (!c || !top || !box.w || !box.h) return
+    if (!c || !box.w || !box.h) return
     const dpr = window.devicePixelRatio || 1
     c.width = Math.round(box.w * dpr)
     c.height = Math.round(box.h * dpr)
+    if (!top || (isolatedColour && !isolation?.canvas)) return
     const g = c.getContext('2d')!
     g.imageSmoothingEnabled = false
     g.setTransform(dpr, 0, 0, dpr, 0, 0)
@@ -117,15 +143,15 @@ export default function ImageView({ src, under, kind, blendInput, layout, layers
         if (im) g.drawImage(im, (b.x + (d?.dx ?? 0)) * k - bw / 2, (b.y + (d?.dy ?? 0)) * k - bh / 2, b.w * k, b.h * k)
       }
       g.restore()
-    } else g.drawImage(top, -bw / 2, -bh / 2, bw, bh)
-    if (blendInput && imgs.under && showUnder) {
+    } else g.drawImage(isolation?.canvas ?? top, -bw / 2, -bh / 2, bw, bh)
+    if (blendInput && imgs.under && showUnder && !isolatedColour) {
       g.globalAlpha = inputOpacity
       g.drawImage(imgs.under, -bw / 2, -bh / 2, bw, bh)
       g.globalAlpha = 1
     }
     if (layout) drawLayout(g, layout.info, bw, bh, view.k, live)
     if (layers) drawLayers(g, layers, bw, bh, view.k, lmove)
-  }, [imgs, box, view, opacity, inputOpacity, showUnder, blendInput, kind, layout, live, layers, lmove, limgs])
+  }, [imgs, box, view, opacity, inputOpacity, showUnder, blendInput, isolatedColour, isolation, kind, layout, live, layers, lmove, limgs])
 
   /** Canvas pixels under a pointer, when layers are shown. */
   const canvasAt = (e: React.PointerEvent) => {
@@ -239,6 +265,7 @@ export default function ImageView({ src, under, kind, blendInput, layout, layers
         onPointerCancel={() => { lgrab.current = null; setLmove(null); drag.current = null; grab.current = null; setLive(null) }}
       >
         <canvas ref={canvas} className="imgcanvas" />
+        {isolatedColour && isolation?.error && <p className="img-error" role="alert">{isolation.error}</p>}
       </div>
       <div className={`imgbar${blendInput ? ' input-blend-bar' : ''}`}>
         <span>{Math.round(view.k * 100)}% · wheel zoom, drag pan, double-click reset{layout && ' · drag a seam or block to edit the layout'}{layers && (layers.editing ? ' · editing: drag a layer, arrow keys nudge (Shift ×10), hold Alt to skip snapping' : '')}</span>
@@ -255,7 +282,8 @@ export default function ImageView({ src, under, kind, blendInput, layout, layers
         {layout && !isEmpty(layout.edits) && <Tooltip content={messages.actions.resetLayout}><button onClick={layout.onReset}>Reset layout</button></Tooltip>}
         {layout && layout.info.edits_ignored > 0 && <span className="warn">{layout.info.edits_ignored} edit(s) no longer fit and were ignored</span>}
         <span role="status" aria-live="polite" className="layout-note">{live?.why ? `Can't drop here: ${live.why}.` : note}</span>
-        {under && kind === 'mask' && (
+        {isolatedColour && <span>Selected colour only · other colours shown in grey</span>}
+        {under && kind === 'mask' && !isolatedColour && (
           blendInput ? <label className="input-blend-control">Input picture <input type="range" min={0} max={1} step={0.05} value={inputOpacity}
             aria-label="Input picture opacity" aria-valuetext={`${Math.round(inputOpacity * 100)}%`}
             onChange={(e) => setPrefs({ inputOpacity: +e.target.value })} /> {Math.round(inputOpacity * 100)}%</label> : <>

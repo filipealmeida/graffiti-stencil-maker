@@ -29,6 +29,10 @@ pub(in crate::graph) fn finish_solid(o: crate::Output, p: &P) -> Result<Outputs,
     if !o.stats.watertight {
         return Err("verification failed: the stencil is not watertight".into());
     }
+    let exported = crate::mesh::Mesh::from_stl(&o.stl)?;
+    if !exported.is_watertight() || !exported.is_edge_manifold() {
+        return Err("export verification failed: the STL has open or non-manifold edges after coordinate welding; inspect narrow contacts in the artwork".into());
+    }
     let mut stats: Json = serde_json::from_str(&o.stats.to_json()).map_err(|e| e.to_string())?;
     stats["margin_mm"] = json!(p.f("margin_mm"));
     stats["flip"] = json!(p.b("flip"));

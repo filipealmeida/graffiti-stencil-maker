@@ -12,6 +12,8 @@ export const KIND_INFO: Record<Kind, KindInfo> = {
   image: { name: 'Image', what: 'a picture', colour: '#56B4E9', shape: 'circle' },
   mask: { name: 'Paint mask', what: 'a black and white map of where the paint goes', colour: '#E69F00', shape: 'circle' },
   shapes: { name: 'Outlines', what: 'vector outlines of the paint (curves)', colour: '#009E73', shape: 'square' },
+  regions: { name: 'Colour regions', what: 'vector colour boundaries with a physical artwork size', colour: '#CC79A7', shape: 'square' },
+  pattern: { name: 'Vector pattern', what: 'a reusable lattice with physical cell and member sizes', colour: '#56B4E9', shape: 'square' },
   tiles: { name: 'Tile plan', what: 'how the plate is divided into tiles, planned before it is built', colour: '#CC79A7', shape: 'diamond' },
   solid: { name: 'Solid', what: 'one 3D model', colour: '#F0E442', shape: 'hex' },
   parts: { name: 'Parts', what: 'a set of 3D models: tiles, slabs or hardware', colour: '#D55E00', shape: 'oct' },
@@ -28,7 +30,7 @@ export const kindBackground = (k: Kind) =>
 
 export const STAGE_LABEL: Record<Stage, string> = { trace: 'prepare', stencil: 'build', post: 'finish' }
 
-interface PortText { label?: string; hint?: string; or?: boolean; either?: boolean }
+interface PortText { label?: string; hint?: string; or?: boolean; either?: boolean; auxiliary?: boolean }
 type Table = Record<string, { in?: Record<string, PortText>; out?: Record<string, PortText> }>
 
 const paint = { label: 'paint', hint: 'Where the paint goes' }
@@ -37,14 +39,17 @@ const plan = { label: 'tile plan', hint: 'From a Tile plan node' }
 
 /** Display names and hints for ports. The port ids never change, so saved projects keep working. */
 const TABLE: Table = {
+  colour_regions: { in: { image: { label: 'original', hint: 'Source artwork' } }, out: { regions: { label: 'regions', hint: 'Authoritative vector colour boundaries' }, image: { label: 'flat preview', hint: 'Raster colour preview, not the vector boundaries', auxiliary: true } } },
+  vector_tone_patterns: { in: { regions: { label: 'regions', hint: 'From Build colour regions' }, pattern: { label: 'pattern', hint: 'Reusable physical lattice' } }, out: { shapes: { label: 'pattern', hint: 'Vector paint openings at the artwork size' }, regions: { label: 'regions', hint: 'The original vector colour boundaries', auxiliary: true } } },
+  lattice_pattern: { out: { pattern: { label: 'pattern', hint: 'Connect to Apply vector tone patterns' } } },
   text: { out: { mask: paint } },
   threshold: { in: { image: { label: 'picture' } }, out: { mask: paint } },
-  tone_patterns: { in: { image: { label: 'picture', hint: 'A reduced image' } }, out: { mask: paint, tones: { label: 'tone map', hint: 'The picture with every tone shown as a flat colour' } } },
+  tone_patterns: { in: { image: { label: 'picture', hint: 'A reduced image' } }, out: { mask: paint, tones: { label: 'tone map', hint: 'The picture with every tone shown as a flat colour', auxiliary: true } } },
   smooth: { in: { mask: paint }, out: { mask: paint } },
   morphology: { in: { mask: paint }, out: { mask: paint } },
   trace: { in: { mask: paint }, out: { shapes: outlines } },
-  round_corners: { in: { shapes: outlines }, out: { shapes: outlines, rounded: { label: 'rounded tips', hint: 'Only the corners that were rounded, for checking' } } },
-  remove_islands: { in: { shapes: outlines }, out: { shapes: outlines, removed: { label: 'removed', hint: 'Only what was removed, for checking' } } },
+  round_corners: { in: { shapes: outlines }, out: { shapes: outlines, rounded: { label: 'rounded tips', hint: 'Only the corners that were rounded, for checking', auxiliary: true } } },
+  remove_islands: { in: { shapes: outlines }, out: { shapes: outlines, removed: { label: 'removed', hint: 'Only what was removed, for checking', auxiliary: true } } },
   shapes_to_mask: { in: { shapes: outlines }, out: { mask: paint } },
   stencil: { in: { mask: { ...paint, hint: 'Connect this, or a tile plan', either: true }, tiles: { ...plan, or: true } }, out: { solid: { label: 'solid', hint: 'The whole plate as one 3D model' }, parts: { label: 'parts', hint: 'One part per tile (with a tile plan), otherwise the plate' } } },
   vector_stencil: { in: { shapes: { ...outlines, hint: 'Connect this, or a tile plan', either: true }, tiles: { ...plan, or: true } }, out: { solid: { label: 'solid', hint: 'The whole plate as one 3D model' }, parts: { label: 'parts', hint: 'One part per tile (with a tile plan), otherwise the plate' } } },
@@ -55,7 +60,7 @@ const TABLE: Table = {
     in: { body: { label: 'body', hint: 'A flat plate at least 3 mm thick. Run Bridges and any split before Roll-up seams' } },
     out: {
       parts: { label: 'parts', hint: 'The parts with roll-up seams' },
-      stiffeners: { label: 'stiffeners', hint: 'The separate stiffener parts (rails). Rails are experimental' },
+      stiffeners: { label: 'stiffeners', hint: 'The separate stiffener parts (rails). Rails are experimental', auxiliary: true },
       solid: { label: 'solid', hint: 'The model with roll-up seams' },
     },
   },
@@ -74,10 +79,18 @@ export function portText(node: string, dir: 'in' | 'out', name: string): { label
 
 export function portTitle(node: string, dir: 'in' | 'out', name: string, kind: Kind, required: boolean): string {
   const k = KIND_INFO[kind]
-  const { label, hint } = portText(node, dir, name)
+  const { label, hint, either } = portText(node, dir, name)
   const head = `${label}: ${k.name.toLowerCase()}, ${k.what}`
-  const take = dir === 'in' ? (kind === 'body' ? '. Takes a solid or parts' : kind === 'item' ? '. Takes a picture, a paint mask, outlines or a placed layer' : kind === 'any' ? '. Takes an image or a mask' : '') + (required ? '' : '. Optional') : ''
+  const take = dir === 'in' ? (kind === 'body' ? '. Takes a solid or parts' : kind === 'item' ? '. Takes a picture, a paint mask, outlines or a placed layer' : kind === 'any' ? '. Takes an image or a mask' : '') + (either ? '. Alternative input' : required ? '. Required' : '. Optional') : ''
   return `${head}${take}${hint ? `. ${hint}` : ''}`
+}
+
+/** Primary inputs/results precede optional inputs and diagnostic outputs, preserving catalogue order within each group. */
+export function orderedPorts<T extends { name: string; required?: boolean }>(node: string, dir: 'in' | 'out', ports: T[]): T[] {
+  const rank = (p: T) => dir === 'in'
+    ? Number(!p.required && !portText(node, dir, p.name).either)
+    : Number(!!TABLE[node]?.out?.[p.name]?.auxiliary)
+  return [...ports].sort((a, b) => rank(a) - rank(b))
 }
 
 /** Whether an output of kind `o` can feed an input of kind `i`. */

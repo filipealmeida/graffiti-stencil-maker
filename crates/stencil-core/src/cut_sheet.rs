@@ -504,6 +504,7 @@ impl Cuts {
         Shapes {
             w: (x0 - 10.0).ceil().max(1.0) as usize,
             h: total_h.ceil().max(1.0) as usize,
+            width_mm: None,
             loops,
         }
     }
@@ -720,6 +721,7 @@ mod tests {
         let shapes = crate::trace::Shapes {
             w: 200,
             h: 160,
+            width_mm: None,
             loops: vec![sq(0.0, 0.0), sq(195.0, 155.0)],
         };
         let lp = crate::tile_first::LayoutParams {

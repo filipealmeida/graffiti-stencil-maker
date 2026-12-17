@@ -368,6 +368,7 @@ fn rejects_degenerate_input() {
     let empty = Shapes {
         w: 10,
         h: 10,
+        width_mm: None,
         loops: vec![],
     };
     assert!(build(&empty, 2.0, &Params::default()).is_err());
@@ -396,6 +397,99 @@ fn rejects_degenerate_input() {
         }
     )
     .is_err());
+}
+
+#[test]
+fn vertex_on_nonadjacent_edge_is_noded_before_point_contact_repair() {
+    let outer = to_int(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+    let hole = to_int(&[
+        [1.0, 1.0],
+        [1.0, 9.0],
+        [4.0, 9.0],
+        [4.0, 4.0],
+        [6.0, 1.0],
+        [6.0, 9.0],
+        [9.0, 9.0],
+        [9.0, 1.0],
+    ]);
+    let shapes = vec![vec![outer, hole]];
+    let repaired = repair_edge_contacts(&shapes);
+    assert_ne!(repaired, shapes);
+    let mesh = polygon_mesh(&repaired, 10.0, 2.0, false).unwrap();
+    assert!(mesh.is_watertight());
+    let before: f64 = shapes.iter().map(|s| shape_area(s)).sum();
+    let after: f64 = repaired.iter().map(|s| shape_area(s)).sum();
+    assert!((after - before).abs() <= 0.0004 + 1e-8);
+
+    let mut near = shapes.clone();
+    near[0][1][4].y += 1;
+    assert_eq!(repair_edge_contacts(&near), near);
+}
+
+#[test]
+fn physical_artwork_width_controls_plate_and_empty_artwork_is_solid() {
+    let mut shapes = Shapes {
+        w: 100,
+        h: 50,
+        width_mm: Some(80.0),
+        loops: vec![],
+    };
+    let p = Params {
+        width_mm: 120.0,
+        margin_mm: 3.0,
+        ..Params::default()
+    };
+    let output = build(&shapes, 2.0, &p).unwrap();
+    assert_eq!(output.stats.width_mm, 86.0);
+    assert_eq!(output.stats.height_mm, 46.0);
+    assert!(output.stats.watertight);
+    assert!(
+        (crate::stl_volume(&output.stl) - 86.0 * 46.0 * output.stats.thickness_mm).abs() < 0.01
+    );
+    for width in [0.0, -1.0, f64::NAN, f64::INFINITY, 2000.0] {
+        shapes.width_mm = Some(width);
+        assert!(build(&shapes, 2.0, &p).is_err(), "{width}");
+    }
+    shapes.width_mm = None;
+    assert!(build(&shapes, 2.0, &p).is_err());
+}
+
+#[test]
+fn physical_artwork_width_keeps_artwork_scale() {
+    let mask: Vec<bool> = (0..100 * 50)
+        .map(|i| (20..40).contains(&(i % 100)) && (10..30).contains(&(i / 100)))
+        .collect();
+    let mut shapes = trace(
+        &mask,
+        100,
+        50,
+        &TraceParams {
+            smooth_px: 0.0,
+            corner_deg: 60.0,
+            tolerance_px: 0.4,
+            min_area_px: 1.0,
+        },
+    );
+    let p = Params {
+        width_mm: 120.0,
+        margin_mm: 3.0,
+        ..Params::default()
+    };
+    shapes.width_mm = Some(80.0);
+    let physical = build(&shapes, 2.0, &p).unwrap();
+    shapes.width_mm = None;
+    let legacy = build(
+        &shapes,
+        2.0,
+        &Params {
+            width_mm: 86.0,
+            ..p
+        },
+    )
+    .unwrap();
+    assert_eq!(physical.stats.width_mm, legacy.stats.width_mm);
+    assert_eq!(physical.stats.height_mm, legacy.stats.height_mm);
+    assert!((crate::stl_volume(&physical.stl) - crate::stl_volume(&legacy.stl)).abs() < 0.001);
 }
 
 #[test]

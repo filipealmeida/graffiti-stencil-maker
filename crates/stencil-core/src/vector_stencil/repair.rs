@@ -51,6 +51,15 @@ pub(super) struct Seen {
 /// vertices that appeared since then (`seen` remembers the earlier ones); an edge a repair created is checked
 /// against everything. Runs that gain a vertex are marked in `dirty`.
 pub(super) fn node_runs(runs: &mut [Vec<Shape>], dirty: &mut [bool], seen: &mut Seen) {
+    node_runs_with_tolerance(runs, dirty, seen, 2.0);
+}
+
+fn node_runs_with_tolerance(
+    runs: &mut [Vec<Shape>],
+    dirty: &mut [bool],
+    seen: &mut Seen,
+    tolerance: f64,
+) {
     type Contour = Vec<IntPoint<i32>>;
     const CELL: i64 = 4096;
     let key = |x: i64, y: i64| (x.div_euclid(CELL), y.div_euclid(CELL));
@@ -137,7 +146,14 @@ pub(super) fn node_runs(runs: &mut [Vec<Shape>], dirty: &mut [bool], seen: &mut 
                     if t <= 0.0 || t >= 1.0 {
                         continue;
                     }
-                    if (rx * dy - ry * dx).abs() / l2.sqrt() <= 2.0 {
+                    let on_edge = if tolerance == 0.0 {
+                        let (rx, ry) = (r.x as i128 - p.x as i128, r.y as i128 - p.y as i128);
+                        let (dx, dy) = (q.x as i128 - p.x as i128, q.y as i128 - p.y as i128);
+                        rx * dy == ry * dx
+                    } else {
+                        (rx * dy - ry * dx).abs() / l2.sqrt() <= tolerance
+                    };
+                    if on_edge {
                         found.push((t, r));
                     }
                 }
@@ -155,6 +171,14 @@ pub(super) fn node_runs(runs: &mut [Vec<Shape>], dirty: &mut [bool], seen: &mut 
     for (d, (run, before)) in dirty.iter_mut().zip(runs.iter().zip(sizes)) {
         *d |= run.iter().flatten().map(Vec::len).sum::<usize>() != before;
     }
+}
+
+pub(super) fn repair_edge_contacts(shapes: &[Shape]) -> Vec<Shape> {
+    // Overlay may leave a contour vertex in the interior of a non-adjacent edge.
+    // Node those exact contacts before the usual point-contact patch is applied.
+    let mut runs = vec![shapes.to_vec()];
+    node_runs_with_tolerance(&mut runs, &mut [true], &mut Seen::default(), 0.0);
+    repair_point_contacts(&runs[0])
 }
 
 /// Like `repair_point_contacts`, but also for vertices a few units from another vertex of the outlines: rounding

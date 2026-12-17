@@ -5,7 +5,7 @@ import { STORE_KEY } from './store'
 export default class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null }
   static getDerivedStateFromError(error: Error) { return { error } }
-  componentDidCatch(error: Error) { console.error('studio crashed:', error) }
+  componentDidCatch(error: Error) { console.error(`${new Date().toISOString()} [error] studio crashed:`, error) }
 
   download = () => {
     const url = URL.createObjectURL(new Blob([localStorage.getItem(STORE_KEY) ?? '{}'], { type: 'application/json' }))

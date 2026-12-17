@@ -40,7 +40,7 @@ export type WorkerOp = keyof WorkerRequests
 export type WorkerCommand = WorkerRequests[WorkerOp]
 export type WorkerRequest = WorkerCommand & { id: number }
 export interface WorkerLog {
-  at: number; ms: number | null; t: number; level: 'info' | 'error'; node: string; type: string; msg: string
+  at: number; ms: number | null; t: number; level: 'debug' | 'info' | 'error'; node: string; type: string; msg: string
 }
 export interface ArtifactInfo extends Record<string, unknown> {
   files?: Record<string, unknown>

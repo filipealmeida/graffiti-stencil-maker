@@ -107,6 +107,47 @@
 | `colours` | Most colours to keep | int | `10.0` | 2.0 to 10.0 |
 | `min_area` | Drop specks smaller than (% of image) | float | `0.0` | 0.0 to 5.0 |
 
+### Build colour regions (`colour_regions`)
+
+| Parameter | Label | Type | Default | Range or choices |
+|---|---|---|---|---|
+| `colours` | Colours | int | `4.0` | 2.0 to 10.0 |
+| `mode` | Treatment | choice | `"flatten regions"` | flatten regions \| preserve shading |
+| `flatten` | Flatten shading (px) | float | `2.0` | 0.0 to 6.0 |
+| `edge_sensitivity` | Boundary colour tolerance | float | `30.0` | 1.0 to 150.0 |
+| `merge_distance` | Merge similar colours (Lab) | float | `0.0` | 0.0 to 50.0 |
+| `min_area_mm2` | Minimum region area (mm²) | float | `0.1` | 0.0 to 100.0 |
+| `width_mm` | Artwork width (mm) | float | `184.0` | 20.0 to 2000.0 |
+| `merges` | Colour merges | string | `""` | text |
+
+### Lattice pattern (`lattice_pattern`)
+
+| Parameter | Label | Type | Default | Range or choices |
+|---|---|---|---|---|
+| `kind` | Lattice | choice | `"hexagon"` | lines \| dots \| crosshatch \| checker \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical vertex-based hexagon \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `cell_mm` | Cell size (mm) | float | `2.5` | 0.5 to 50.0 |
+| `member_mm` | Member width (mm) | float | `0.6` | 0.05 to 10.0 |
+| `angle` | Rotation (deg) | float | `45.0` | 0.0 to 360.0 |
+| `phase_x_mm` | Origin X (mm) | float | `0.0` | -50.0 to 50.0 |
+| `phase_y_mm` | Origin Y (mm) | float | `0.0` | -50.0 to 50.0 |
+
+### Apply vector tone patterns (`vector_tone_patterns`)
+
+| Parameter | Label | Type | Default | Range or choices |
+|---|---|---|---|---|
+| `default_kind` | Default treatment | choice | `"auto"` | auto \| solid \| empty \| lines \| dots \| crosshatch \| checker \| hexagon \| square \| rhombus \| enhanced rhombus I \| enhanced rhombus II \| triangle \| kagome \| octagon \| dodecagon \| circle \| petal nested circle \| petal-shaped \| C-shaped circle \| six-arc \| quadri-arc \| re-entrant hexagon \| double arrowhead \| star-shaped \| star-triangular \| star-arrowhead \| re-entrant star-shaped \| missing rib \| trichiral \| tetrachiral \| hexachiral \| anti-trichiral \| anti-tetrachiral \| re-entrant anti-trichiral \| bio-inspired re-entrant \| hexachiral II \| cross-shaped I \| cross-shaped II \| rotating triangle \| rotating quadrangle \| sheet with oval openings \| hierarchical self-similar hexagon \| hierarchical triangle \| hierarchical square \| hierarchical spiderweb \| pomelo peel inspired \| horseshoe-shaped \| hierarchical chiral \| hierarchical vertex-based hexagon \| curved hexagon \| curved re-entrant hexagon \| curved rhombus \| curved rectangle |
+| `cell_mm` | Cell size (mm) | float | `2.5` | 0.5 to 50.0 |
+| `member_mm` | Member width (mm) | float | `0.6` | 0.05 to 10.0 |
+| `angle` | Rotation (deg) | float | `45.0` | 0.0 to 360.0 |
+| `phase_x_mm` | Origin X (mm) | float | `0.0` | -50.0 to 50.0 |
+| `phase_y_mm` | Origin Y (mm) | float | `0.0` | -50.0 to 50.0 |
+| `size_mode` | Control pattern by | choice | `"member width"` | member width \| paint coverage |
+| `coverage_pct` | Target paint coverage (%) | float | `25.0` | 1.0 to 95.0 |
+| `polarity` | Lattice members are | choice | `"paint openings"` | paint openings \| retained material |
+| `boundary` | Region boundary | choice | `"exact clip"` | exact clip \| boundary rim |
+| `rim_mm` | Boundary rim width (mm) | float | `0.6` | 0.05 to 10.0 |
+| `assignments` | Colour treatments | string | `""` | text |
+
 ### Apply tone patterns (`tone_patterns`)
 
 | Parameter | Label | Type | Default | Range or choices |

@@ -1,8 +1,9 @@
-export type Kind = 'image' | 'mask' | 'shapes' | 'tiles' | 'solid' | 'parts' | 'any' | 'body' | 'item' | 'layer'
+export type Kind = 'image' | 'mask' | 'shapes' | 'regions' | 'pattern' | 'tiles' | 'solid' | 'parts' | 'any' | 'body' | 'item' | 'layer'
 export type Stage = 'trace' | 'stencil' | 'post'
 
 import { plan, splitPlan } from './plan'
 import { parseProject } from './projectSchema'
+import { aiImageType, imageSourceGraph } from './aiImage'
 import type { WorkerCommand, WorkerRequests, WorkerResults, WorkerResponse, WorkerStep, WorkerLog } from './workerProtocol'
 
 export interface ParamDef {
@@ -39,7 +40,7 @@ export interface NodeRun {
   outputs?: Record<string, { type: Kind; available: boolean }>
 }
 export interface NodeStep { node: string; state: NodeRun; n: number; total: number; log: LogLine[] }
-export interface LogLine { ts: string; ms: number | null; t: number; level: 'info' | 'warn' | 'error'; node: string; type: string; msg: string }
+export interface LogLine { ts: string; ms: number | null; t: number; level: 'debug' | 'info' | 'warn' | 'error'; node: string; type: string; msg: string }
 export interface MeshMarkers {
   points: [number, number, number][]
   segments: [[number, number, number], [number, number, number]][]
@@ -252,12 +253,6 @@ export interface ImageInfo {
 }
 export interface StoredImage { name: string; bytes: ArrayBuffer; modelFormat?: string }
 
-const pad = (n: number, w = 2) => String(n).padStart(w, '0')
-const stamp = (t: number) => {
-  const d = new Date(t)
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`
-}
-
 const b64 = (b: ArrayBuffer) => {
   let s = ''
   const u = new Uint8Array(b)
@@ -299,7 +294,7 @@ function absorb(eng: number, s: WorkerStep) {
   }
 }
 
-const logLine = (l: WorkerLog): LogLine => ({ ts: stamp(l.at), ms: l.ms ?? null, t: l.t, level: l.level, node: l.node, type: l.type, msg: l.msg })
+const logLine = (l: WorkerLog): LogLine => ({ ts: new Date(l.at).toISOString(), ms: l.ms ?? null, t: l.t, level: l.level, node: l.node, type: l.type, msg: l.msg })
 
 export const api = {
   /** The system's fonts, one entry per face. Must be called from a click the first time, to get the browser's permission. */
@@ -308,7 +303,7 @@ export const api = {
   },
   useFont: loadFont,
   canListFonts: () => typeof (window as any).queryLocalFonts === 'function',
-  nodeTypes: () => call({ op: 'types' }),
+  nodeTypes: async () => [...await call({ op: 'types' }), aiImageType],
   threads: () => call({ op: 'threads' }),
   imageInfo: (imageId: string, resolution: number) => call({ op: 'imageinfo', imageId, resolution }),
   async upload(f: File) {
@@ -347,6 +342,18 @@ export const api = {
    * A newer run (or `cancel`) stops an older one at its next node boundary and rejects it with 'superseded'.
    */
   async run(graph: GraphJson, targets: string[] | undefined, onStep: (s: NodeStep) => void) {
+    const aiNodes = new Map(graph.nodes.filter((n) => n.type === 'ai_image').map((n) => [n.id, n]))
+    const receive = onStep
+    onStep = (step) => {
+      const ai = aiNodes.get(step.node)
+      const error = ai && !ai.params.image_id && step.state.state === 'error'
+        ? 'No AI image yet: select this node to generate or import an image.' : undefined
+      receive({
+        ...step, state: error ? { ...step.state, error } : step.state,
+        log: ai ? step.log.map((l) => ({ ...l, type: 'ai_image', msg: error && l.level === 'error' ? error : l.msg })) : step.log,
+      })
+    }
+    graph = imageSourceGraph(graph)
     stopRun()
     const e0 = engine(0)
     if (e0.warm) await e0.warm

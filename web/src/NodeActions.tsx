@@ -1,5 +1,5 @@
 import { api, artifactUrl, saveFile, type Kind, type NodeRun } from './api'
-import { portText } from './ports'
+import { orderedPorts, portText } from './ports'
 import { checkpoint, undo, useStudio } from './store'
 import { safeName } from './project'
 import Tooltip from './Tooltip'
@@ -12,6 +12,7 @@ export function downloadFor(kind: Kind | undefined, key: string | undefined, out
   const href = artifactUrl(key, out)
   if (kind === 'solid') return { href, label: 'Download STL', file: `${name}.stl` }
   if (kind === 'shapes') return { href, label: 'Download SVG', file: `${name}.svg`, dxf: { key, out, label: 'Download DXF', file: `${name}.dxf` } }
+  if (kind === 'regions' || kind === 'pattern') return { href, label: 'Download SVG preview', file: `${name}-${kind}.svg` }
   if (kind === 'parts') return { href, label: files > 1 ? 'Download ZIP' : 'Download STL', file: files > 1 ? `${name}-parts.zip` : `${name}.stl` }
   return null
 }
@@ -32,7 +33,7 @@ export function NodeActions({ id, preview, download }: { id: string; preview?: b
     <>
       <div className="actions">
         {download && <a className="btn primary" href={download.href} download={download.file}>{download.label}</a>}
-        {dxf && <Tooltip content="Closed polylines on the layer OUTLINE, in picture pixels, for CAD and cutters"><button className="btn primary" onClick={() => saveDxf(dxf.key, dxf.out, dxf.file)}>{dxf.label}</button></Tooltip>}
+        {dxf && <Tooltip content="Closed polylines on the layer OUTLINE, in picture pixels, for CAD and cutters"><button className="btn" onClick={() => saveDxf(dxf.key, dxf.out, dxf.file)}>{dxf.label}</button></Tooltip>}
         {preview && <Tooltip content="Double-click a node to open it"><button className="btn" onClick={() => openBench(id)}>⤢ Open preview</button></Tooltip>}
       </div>
       <OutlineDownloads id={id} shown={download?.href} />
@@ -50,11 +51,11 @@ function OutlineDownloads({ id, shown }: { id: string; shown?: string }) {
   if (!node || !t) return null
   const name = safeName(pname)
   const rows: { label: string; key: string; out: string }[] = []
-  for (const o of t.outputs) {
+  for (const o of orderedPorts(t.id, 'out', t.outputs)) {
     const key = runs[id]?.key
     if (o.type === 'shapes' && key && runs[id]?.outputs?.[o.name]?.available) rows.push({ label: `${portText(t.id, 'out', o.name).label} (out)`, key, out: o.name })
   }
-  for (const i of t.inputs) {
+  for (const i of orderedPorts(t.id, 'in', t.inputs)) {
     const e = i.type === 'shapes' ? edges.find((x) => x.target === id && x.targetHandle === i.name) : undefined
     const up = e && runs[e.source]
     if (e && up?.key && up.outputs?.[e.sourceHandle!]?.available) rows.push({ label: `${portText(t.id, 'in', i.name).label} (in)`, key: up.key, out: e.sourceHandle! })
@@ -106,9 +107,10 @@ export function deleteEdgeWithUndo(id: string) {
 /** One line for the state of a node, the same in the card, the side panel and the preview. */
 export function runSummary(run: NodeRun | undefined, busy = false): string {
   if (!run) return 'not run'
-  if (run.state === 'running') return `running ${Math.round((run.progress ?? 0) * 100)}%${run.message ? ` · ${run.message}` : ''}`
+  if (run.state === 'running') return `updating · ${Math.round((run.progress ?? 0) * 100)}%${run.key ? ' · showing previous result' : ''}${run.message ? ` · ${run.message}` : ''}`
   if (run.state === 'error') return 'failed'
   if (run.state === 'pending') return 'waiting'
-  if (busy) return 'updating…'
-  return run.cached ? 'done · cached' : `done · ${run.ms ?? 0} ms`
+  if (run.stale) return `${busy ? 'waiting to update' : 'out of date'}${run.key ? ' · showing previous result' : ''}`
+  const ms = run.ms ?? 0
+  return run.cached ? 'done · cached' : `done · ${ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms)} ms`}`
 }

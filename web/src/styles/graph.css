@@ -1,5 +1,5 @@
 .node {
-  min-width: 150px;
+  width: 300px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -16,6 +16,36 @@
   border-radius: 7px 7px 0 0;
   background: #262b33;
   border-bottom: 1px solid var(--line);
+  height: 48px;
+}
+.node-head b {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.node-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.node-head b:has(.experimental-tag) .node-title {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+.node-head .experimental-tag {
+  margin-left: 0;
+  padding: 0 4px;
+  font-size: 9px;
+}
+.node-head > .tooltip-wrap,
+.node-head .dot {
+  flex: none;
 }
 .stage-trace .node-head {
   border-top: 3px solid var(--trace);
@@ -32,14 +62,42 @@
 .node-body {
   padding: 4px 0;
 }
+.node-port-head,
+.node-ports {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.node-port-head {
+  padding: 0 10px 2px;
+  color: var(--mut);
+  font-size: 10px;
+}
+.node-port-head span:last-child {
+  text-align: right;
+}
+.node-inputs,
+.node-outputs {
+  min-width: 0;
+}
 .port {
   position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 22px;
+  height: 44px;
   padding: 0 10px;
+  color: var(--fg);
+}
+.port-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.port-optional {
+  display: block;
   color: var(--mut);
+  font-size: 10px;
 }
 .port.out {
   justify-content: flex-end;
@@ -52,6 +110,17 @@
   background: #fff;
   image-rendering: pixelated;
 }
+.node-thumb {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.node-thumb .thumb {
+  width: 32px;
+}
 .dot {
   width: 8px;
   height: 8px;
@@ -59,7 +128,7 @@
   background: #555;
 }
 .dot.done {
-  background: var(--stencil);
+  background: var(--success);
 }
 .dot.running {
   background: var(--acc);
@@ -73,45 +142,43 @@
 .pct {
   margin-left: auto;
   color: var(--acc);
-}
-.node .err {
-  padding: 0 8px;
-  max-width: 220px;
+  flex: none;
+  width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .react-flow__handle {
   width: 12px;
   height: 12px;
   border: 0;
 }
-/* shape tells the kind apart when colours are close: round raster, square vector, diamond plan, polygons for 3D */
-.react-flow__handle.k-image,
-.react-flow__handle.k-mask,
-.react-flow__handle.k-any {
+/* Shapes come from KIND_INFO so new vector types cannot fall back to raster circles. */
+.react-flow__handle.shape-circle {
   border-radius: 50%;
 }
-.react-flow__handle.k-shapes {
+.react-flow__handle.shape-square {
   border-radius: 2px;
 }
-.react-flow__handle.k-tiles {
+.react-flow__handle.shape-diamond {
+  border-radius: 0;
   clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
   width: 15px;
   height: 15px;
 }
-.react-flow__handle.k-solid,
-.react-flow__handle.k-body {
+.react-flow__handle.shape-hex {
+  border-radius: 0;
   clip-path: polygon(25% 5%, 75% 5%, 100% 50%, 75% 95%, 25% 95%, 0 50%);
   width: 15px;
   height: 15px;
 }
-.react-flow__handle.k-item {
-  border-radius: 50%;
-}
-.react-flow__handle.k-layer {
+.react-flow__handle.shape-tri {
+  border-radius: 0;
   clip-path: polygon(0 5%, 100% 50%, 0 95%);
   width: 15px;
   height: 15px;
 }
-.react-flow__handle.k-parts {
+.react-flow__handle.shape-oct {
+  border-radius: 0;
   clip-path: polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%);
   width: 15px;
   height: 15px;
@@ -142,6 +209,35 @@
 
 .on {
   border-color: var(--acc) !important;
+  color: var(--acc);
+}
+.node-progress {
+  height: 3px;
+}
+.node-foot {
+  height: 50px;
+  border-top: 1px solid var(--line);
+}
+.node-status,
+.node-detail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  min-width: 0;
+}
+.node-status > .tooltip-wrap {
+  flex: 1;
+  min-width: 0;
+}
+.node-summary {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node[aria-busy="true"] .node-summary {
   color: var(--acc);
 }
 .bar {

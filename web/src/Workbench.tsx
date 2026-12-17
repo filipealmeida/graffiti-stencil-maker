@@ -1,4 +1,4 @@
-import { STAGE_LABEL } from './ports'
+import { STAGE_LABEL, orderedPorts, portText } from './ports'
 import { Suspense, lazy, useEffect, useId, useRef, useState } from 'react'
 import { api, artifactUrl, partUrl, type Kind } from './api'
 import Console from './Console'
@@ -17,6 +17,12 @@ import { parseEdits, stringify, type LayoutInfo } from './layoutEdit'
 import useDialogFocus from './useDialogFocus'
 import CatalogueLabel from './CatalogueLabel'
 import LatticePanel from './LatticePanel'
+import ColourRegionPanel, { isColourWorkflow } from './ColourRegionPanel'
+import { useColourRegions } from './useColourRegions'
+import RegionView from './RegionView'
+import { assignColour, parseColourMap, phaseAfterDrag, type PatternOverrides } from './colourRegions'
+import { tonePalette } from './tonePalette'
+import AiImagePanel from './AiImagePanel'
 const Viewer3D = lazy(() => import('./Viewer3D'))
 
 const STATS = ['islands_found', 'bridges_added', 'islands_remaining', 'watertight', 'triangles', 'overhang_area_mm2', 'layers', 'size_mm']
@@ -38,6 +44,17 @@ export default function Workbench() {
   const [meshPanel, setMeshPanel] = useState<'controls' | 'information'>('controls')
   const [showMeshInfo, setShowMeshInfo] = useState(true)
   const [showLattices, setShowLattices] = useState(true)
+  const [toneTarget, setToneTarget] = useState('default')
+  const [isolateTone, setIsolateTone] = useState(false)
+  const colourWorkflow = !!node && isColourWorkflow(node.data.type)
+  const regions = useColourRegions(node)
+  const [selectedColours, setSelectedColours] = useState<string[]>([])
+  useEffect(() => { setSelectedColours([]); setView(''); setToneTarget('default'); setIsolateTone(false) }, [id])
+  useEffect(() => {
+    if (regions.info) setSelectedColours((old) => old.filter((id) => regions.info!.colours.some((c) => c.id === id)))
+  }, [regions.info])
+  const selectColour = (colour: string, additive = false) => setSelectedColours((old) =>
+    node?.data.type === 'colour_regions' && additive ? old.includes(colour) ? old.filter((c) => c !== colour) : [...old, colour] : [colour])
   const meshInfoId = useId()
   const meshControlsId = useId()
   const [info, setInfo] = useState<Record<string, any> | null>(null)
@@ -62,12 +79,28 @@ export default function Workbench() {
   const views = (() => {
     if (!node || !t) return []
     const v: { id: string; label: string; key?: string; out: string; kind: string }[] = []
-    for (const o of t.outputs)
-      if (run?.key && run.outputs?.[o.name]?.available) v.push({ id: `out:${o.name}`, label: o.name, key: run.key, out: o.name, kind: o.type })
-    for (const e of edges.filter((x) => x.target === node.id)) {
+    for (const o of orderedPorts(t.id, 'out', t.outputs))
+      if (run?.key && run.outputs?.[o.name]?.available) v.push({ id: `out:${o.name}`, label: portText(t.id, 'out', o.name).label, key: run.key, out: o.name, kind: o.type })
+    for (const input of orderedPorts(t.id, 'in', t.inputs)) {
+      const e = edges.find((x) => x.target === node.id && x.targetHandle === input.name)
+      if (!e) continue
       const up = runs[e.source], ut = types[useStudio.getState().nodes.find((n) => n.id === e.source)?.data.type ?? '']
       const o = ut?.outputs.find((x) => x.name === e.sourceHandle)
-      if (up?.key && o && up.outputs?.[o.name]?.available) v.push({ id: `in:${e.targetHandle}`, label: `in · ${e.targetHandle}`, key: up.key, out: o.name, kind: o.type })
+      if (up?.key && o && up.outputs?.[o.name]?.available) v.push({ id: `in:${e.targetHandle}`, label: `in · ${portText(t.id, 'in', input.name).label}`, key: up.key, out: o.name, kind: o.type })
+    }
+    if (colourWorkflow) {
+      const original = edges.find((e) => e.target === regions.regionNode?.id && e.targetHandle === 'image')
+      const source = original && runs[original.source]
+      if (source?.key && original?.sourceHandle && source.outputs?.[original.sourceHandle]?.available)
+        v.push({ id: 'original', label: portText('colour_regions', 'in', 'image').label, key: source.key, out: original.sourceHandle, kind: 'image' })
+      const preferred = node.data.type === 'colour_regions' ? 'out:regions' : 'out:shapes'
+      const seen = new Set<string>()
+      return v.sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)).filter((item) => {
+        const identity = item.id === 'original' ? item.id : item.kind
+        if (seen.has(identity)) return false
+        seen.add(identity)
+        return true
+      })
     }
     return v
   })()
@@ -160,6 +193,12 @@ export default function Workbench() {
     const o = ut?.outputs.find((x) => x.name === e!.sourceHandle)
     return key && up?.key && o?.type === 'image' ? artifactUrl(up.key, o.name) : undefined
   }
+  const setToneSelection = (target: string) => {
+    setToneTarget(target)
+    if (target === 'default') setIsolateTone(false)
+  }
+  const toneColour = toneTarget === 'default' ? undefined : tonePalette(node, run?.key)?.[Number(toneTarget) - 1]?.hex
+  const canIsolateTone = t.id === 'tone_patterns' && cur?.id === 'out:mask' && !!toneColour && !!imageFor(cur.key)
 
   const solidParts = () => {
     if (!cur?.key) return []
@@ -170,6 +209,26 @@ export default function Workbench() {
   // the Cut sheet's own output is shown as the light preview, never as the full drawing
   const cutView = t.id === 'cut_sheet' && cur?.id === 'out:sheet'
   const isModel = t.id === 'mesh_import'
+  const regionView = colourWorkflow && !!regions.info && (cur?.kind === 'regions' || cur?.kind === 'shapes')
+  const upstreamRegions = nodes.find((n) => n.id === edges.find((e) => e.target === node.id && e.targetHandle === 'regions')?.source)
+  const downstreamPattern = nodes.find((n) => n.id === edges.find((e) => e.source === node.id && e.sourceHandle === 'regions' && nodes.some((n) => n.id === e.target && n.data.type === 'vector_tone_patterns'))?.target)
+  const patternNode = t.id === 'vector_tone_patterns' ? node : downstreamPattern
+  const downstreamModel = patternNode && nodes.find((n) => n.id === edges.find((e) => e.source === patternNode.id && e.sourceHandle === 'shapes' && nodes.some((n) => n.id === e.target && n.data.type === 'vector_stencil'))?.target)
+  const selectedOverride = parseColourMap<PatternOverrides>(node.data.params.assignments)[selectedColours[0]] ?? {}
+  const linkedEdge = edges.find((e) => e.target === node.id && e.targetHandle === 'pattern')
+  const linkedKey = linkedEdge && runs[linkedEdge.source]?.key
+  const linkedPattern = linkedKey ? api.peekInfo(linkedKey, linkedEdge?.sourceHandle ?? 'pattern') ?? {} : {}
+  const selectedKind = selectedOverride.kind ?? linkedPattern.pattern_kind ?? node.data.params.default_kind ?? 'auto'
+  const selectedIndex = regions.info?.colours.findIndex((c) => c.id === selectedColours[0]) ?? -1
+  const phaseEditable = selectedColours.length > 0 && !['solid', 'empty'].includes(String(selectedKind))
+    && (selectedKind !== 'auto' || (selectedIndex > 0 && selectedIndex < (regions.info?.colours.length ?? 0) - 1))
+  const movePatternPhase = (dx: number, dy: number) => {
+    const colour = selectedColours[0]
+    if (!colour) return
+    const value = (name: string) => Number(selectedOverride[name] ?? linkedPattern[name] ?? node.data.params[name] ?? t.params.find((p) => p.name === name)?.default ?? 0)
+    setParam(node.id, 'assignments', assignColour(node.data.params.assignments, colour,
+      phaseAfterDrag(value('angle'), value('phase_x_mm'), value('phase_y_mm'), dx, dy)))
+  }
   const actions = <>
     <NodeActions id={node.id} download={isModel && model.snapshot?.info.valid !== true ? null : downloadFor(cur?.kind as Kind, cur?.key, cur?.out, Object.keys(info?.files ?? {}).length)} />
     {t.id === 'source' && <SourceActions id={node.id} imageId={String(node.data.params.image_id)} title={node.data.title} />}
@@ -181,23 +240,37 @@ export default function Workbench() {
       <div className="bench-head">
         <button className="close" onClick={() => open(null)} aria-label="Close preview" title="Close (Esc)">✕</button>
         <h2><CatalogueLabel type={t} title={node.data.title} /> <small className={`tag stage-${t.stage}`}>{STAGE_LABEL[t.stage]}</small>{problems > 0 && <span className="tb-badge warn" title="Findings on this node">{problems}</span>}</h2>
-        <div className="tabs">
-          {views.map((x) => <button key={x.id} className={x.id === cur?.id ? 'on' : ''} onClick={() => setView(x.id)}>{x.label}</button>)}
-        </div>
-        {cur?.kind === 'solid' && (info?.tiles?.length ?? 0) > 0 && (
-          <div className="tabs">
-            <button className={mode === 'plate' ? 'on' : ''} onClick={() => setMode('plate')}>whole plate</button>
-            <button className={mode === 'tiles' ? 'on' : ''} onClick={() => setMode('tiles')}>tiles ({info?.tiles?.length})</button>
+        <span className="bench-status mut" title={runSummary(run, busy)}>{runSummary(run, busy)}</span>
+        <div className="bench-head-controls">
+          <div className="tabs" role="group" aria-label="Inputs and outputs">
+            {views.map((x) => <button key={x.id} className={x.id === cur?.id ? 'on' : ''} aria-pressed={x.id === cur?.id} onClick={() => setView(x.id)}>{x.label}</button>)}
           </div>
-        )}
-        <span className="spacer" />
-        {isModel && <button className="mesh-info-toggle" aria-expanded={showMeshInfo} aria-controls={meshInfoId}
-          onClick={() => setShowMeshInfo(!showMeshInfo)}>{showMeshInfo ? 'Hide information' : 'Show information'}</button>}
-        {t.id === 'tone_patterns' && <button className="btn" aria-expanded={showLattices} aria-controls="lattice-picker"
-          onClick={() => setShowLattices(!showLattices)}>{showLattices ? 'Hide lattices' : 'Show lattices'}</button>}
-        <span className="mut">{runSummary(run, busy)}</span>
+          {cur?.kind === 'solid' && (info?.tiles?.length ?? 0) > 0 && (
+            <div className="tabs">
+              <button className={mode === 'plate' ? 'on' : ''} onClick={() => setMode('plate')}>whole plate</button>
+              <button className={mode === 'tiles' ? 'on' : ''} onClick={() => setMode('tiles')}>tiles ({info?.tiles?.length})</button>
+            </div>
+          )}
+          <span className="spacer" />
+          {colourWorkflow && <nav className="region-navigation" aria-label="Colour workflow">
+            {upstreamRegions && <button className="btn" onClick={() => open(upstreamRegions.id)}>Edit regions</button>}
+            {downstreamPattern && <button className="btn" onClick={() => open(downstreamPattern.id)}>Apply patterns</button>}
+            {downstreamModel && <button className="btn" onClick={() => open(downstreamModel.id)}>View model</button>}
+            <button className="btn" onClick={() => open(null)}>Advanced graph</button>
+          </nav>}
+          {isModel && <button className="mesh-info-toggle" aria-expanded={showMeshInfo} aria-controls={meshInfoId}
+            onClick={() => setShowMeshInfo(!showMeshInfo)}>{showMeshInfo ? 'Hide information' : 'Show information'}</button>}
+          {t.id === 'tone_patterns' && <button className="btn" aria-expanded={showLattices} aria-controls="lattice-picker"
+            onClick={() => setShowLattices(!showLattices)}>{showLattices ? 'Hide lattices' : 'Show lattices'}</button>}
+          {t.id === 'tone_patterns' && cur?.id === 'out:mask' && <label className="tone-isolate" title={!canIsolateTone ? 'Select an available colour to isolate its pattern' : undefined}>
+            <input type="checkbox" checked={isolateTone && canIsolateTone} disabled={!canIsolateTone}
+              onChange={(e) => setIsolateTone(e.target.checked)} /> Show selected colour only
+          </label>}
+        </div>
       </div>
-      {run?.state === 'running' && <div className="bar"><i style={{ width: `${(run.progress ?? 0) * 100}%` }} /></div>}
+      <div className="bench-progress">
+        {run?.state === 'running' && <div className="bar" role="progressbar" aria-label="Preview progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((run.progress ?? 0) * 100)}><i style={{ width: `${(run.progress ?? 0) * 100}%` }} /></div>}
+      </div>
       {isModel && <div className="mesh-panel-tabs tabs" role="group" aria-label="Mesh side panel">
         <button aria-pressed={meshPanel === 'controls'} aria-controls={meshControlsId} onClick={() => setMeshPanel('controls')}>Controls</button>
         <button aria-pressed={meshPanel === 'information'} aria-controls={meshInfoId} onClick={() => setMeshPanel('information')}>Information</button>
@@ -209,7 +282,10 @@ export default function Workbench() {
           <Findings id={node.id} />
           <Presets key={node.id} node={node} />
           {run?.state === 'error' && !isModel && <div className="err">{run.error}</div>}
-          <ParamForm node={node} type={t} before={isModel ? undefined : actions} />
+          {t.id === 'ai_image' ? <>{actions}<AiImagePanel key={node.id} node={node} /></> : colourWorkflow
+            ? <ColourRegionPanel key={`regions-${node.id}`} node={node} type={t} info={regions.info} selected={selectedColours} onSelect={selectColour} before={actions} />
+            : <ParamForm node={node} type={t} before={isModel ? undefined : actions}
+                toneTarget={toneTarget} onToneTarget={t.id === 'tone_patterns' ? (target) => { setToneSelection(target); setShowLattices(true) } : undefined} />}
           {t.id === 'source' && <ImageInfoPanel nodeId={node.id} imageId={String(node.data.params.image_id)} resolution={Number(node.data.params.resolution ?? 1000)} percent={Number(node.data.params.resolution_percent ?? 0)} />}
           </div>
           <div className="panel-foot"><DeleteNode id={node.id} /></div>
@@ -219,10 +295,14 @@ export default function Workbench() {
           {cutView && (cutsUrl
             ? <ImageView key="cuts" src={cutsUrl} kind="image" />
             : <div className="mut center">drawing the sheets…</div>)}
-          {cur && !cutView && (cur.kind === 'image' || cur.kind === 'mask' || cur.kind === 'shapes' || cur.kind === 'tiles' || cur.kind === 'layer' || cur.kind === 'any') && cur.key && (
+          {regionView && <RegionView key={node.id} info={regions.info!} selected={selectedColours} onSelect={selectColour}
+            pattern={cur?.kind === 'shapes' && cur.key ? artifactUrl(cur.key, cur.out) : undefined}
+            onPhaseMove={cur?.kind === 'shapes' && t.id === 'vector_tone_patterns' && phaseEditable ? movePatternPhase : undefined} />}
+          {cur && !cutView && !regionView && (cur.kind === 'image' || cur.kind === 'mask' || cur.kind === 'shapes' || cur.kind === 'regions' || cur.kind === 'pattern' || cur.kind === 'tiles' || cur.kind === 'layer' || cur.kind === 'any') && cur.key && (
             <ImageView key={`${cur.id}`} src={artifactUrl(cur.key, cur.out)} kind={cur.kind === 'mask' ? 'mask' : 'image'}
               under={cur.kind === 'mask' && cur.id.startsWith('out:') ? imageFor(cur.key) : undefined}
               blendInput={t.id === 'tone_patterns'}
+              isolatedColour={isolateTone && canIsolateTone ? toneColour : undefined}
               layout={cur.kind === 'tiles' && cur.id.startsWith('out:') && node.data.type === 'tile_layout' && info?.kind === 'tiles' && info.pocket_list
                 ? { info: info as LayoutInfo, edits: parseEdits(node.data.params.edits),
                     onCommit: (e) => setParam(node.id, 'edits', stringify(e)), onReset: () => setParam(node.id, 'edits', '') }
@@ -237,7 +317,7 @@ export default function Workbench() {
             {cur?.kind === 'parts' && <Viewer3D parts={partsList()} plate={info?.meta?.plate} />}
           </Suspense>
         </section>
-        {t.id === 'tone_patterns' && showLattices && <LatticePanel key={node.id} node={node} type={t} />}
+        {t.id === 'tone_patterns' && showLattices && <LatticePanel key={node.id} node={node} type={t} target={toneTarget} onTargetChange={setToneSelection} />}
         {isModel && <aside className="bench-object-info" id={meshInfoId} aria-label="Object information">
           <h3>Object information</h3>
           <MeshProperties node={node} info={model.displayInfo} error={model.error} updating={!model.snapshot} />

@@ -32,6 +32,8 @@ pub enum Value {
     Image(Rc<RgbImage>),
     Mask(Rc<Mask>),
     Shapes(Rc<crate::trace::Shapes>),
+    Regions(Rc<crate::colour_regions::ColourRegions>),
+    Pattern(Rc<crate::vector_lattice::Pattern>),
     Solid(Rc<Solid>),
     Parts(Rc<Parts>),
     /// A plate divided into tiles, before it is a solid.
@@ -83,6 +85,8 @@ impl Value {
             Value::Image(_) => "image",
             Value::Mask(_) => "mask",
             Value::Shapes(_) => "shapes",
+            Value::Regions(_) => "regions",
+            Value::Pattern(_) => "pattern",
             Value::Solid(_) => "solid",
             Value::Parts(_) => "parts",
             Value::Tiles(_) => "tiles",

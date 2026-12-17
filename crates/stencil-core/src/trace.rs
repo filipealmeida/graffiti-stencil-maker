@@ -36,6 +36,8 @@ pub struct Loop {
 pub struct Shapes {
     pub w: usize,
     pub h: usize,
+    /// Physical artwork width, when supplied by a vector pattern workflow.
+    pub width_mm: Option<f64>,
     pub loops: Vec<Loop>,
 }
 
@@ -58,7 +60,7 @@ fn len(a: Pt) -> f64 {
 }
 
 /// Boundary loops of the paint, as unit steps between pixel corners. Paint is on the right-hand side of every step.
-fn crack_loops(paint: &[bool], w: usize, h: usize) -> Vec<Vec<Pt>> {
+pub(crate) fn crack_loops(paint: &[bool], w: usize, h: usize) -> Vec<Vec<Pt>> {
     let at = |x: i64, y: i64| {
         x >= 0
             && y >= 0
@@ -335,7 +337,12 @@ pub fn trace(paint: &[bool], w: usize, h: usize, p: &TraceParams) -> Shapes {
             loops.push(l);
         }
     }
-    Shapes { w, h, loops }
+    Shapes {
+        w,
+        h,
+        width_mm: None,
+        loops,
+    }
 }
 
 fn flatten_cubic(c: &Cubic, tol: f64, out: &mut Vec<Pt>) {
@@ -372,39 +379,48 @@ impl Shapes {
     }
 
     pub fn to_svg(&self) -> String {
+        let precision = if self.width_mm.is_some() { 6 } else { 2 };
         let mut d = String::new();
         for l in &self.loops {
             let s = l.segs[0].0[0];
-            d += &format!("M{:.2} {:.2}", s[0], s[1]);
+            d += &format!("M{:.precision$} {:.precision$}", s[0], s[1]);
             for c in &l.segs {
                 let [_, a, b, e] = c.0;
                 if c.is_straight() {
-                    d += &format!("L{:.2} {:.2}", e[0], e[1]);
+                    d += &format!("L{:.precision$} {:.precision$}", e[0], e[1]);
                 } else {
                     d += &format!(
-                        "C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
+                        "C{:.precision$} {:.precision$} {:.precision$} {:.precision$} {:.precision$} {:.precision$}",
                         a[0], a[1], b[0], b[1], e[0], e[1]
                     );
                 }
             }
             d += "Z";
         }
+        let (width, height) = match self.width_mm {
+            Some(mm) => (
+                format!("{mm}mm"),
+                format!("{}mm", mm * self.h as f64 / self.w as f64),
+            ),
+            None => (self.w.to_string(), self.h.to_string()),
+        };
         format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\" width=\"{w}\" height=\"{h}\"><rect width=\"{w}\" height=\"{h}\" fill=\"#fff\"/><path d=\"{d}\" fill=\"#000\" fill-rule=\"evenodd\"/></svg>",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\" width=\"{width}\" height=\"{height}\"><rect width=\"{w}\" height=\"{h}\" fill=\"#fff\"/><path d=\"{d}\" fill=\"#000\" fill-rule=\"evenodd\"/></svg>",
             w = self.w,
             h = self.h
         )
     }
 
     /// ASCII DXF (R12, readable by every CAD and cutter program): one closed polyline per outline on the layer
-    /// `OUTLINE`, in picture pixels with y pointing up. Curves are flattened to within 0.05 px.
+    /// `OUTLINE`, in millimetres for physically scaled artwork, otherwise pixels, with y pointing up.
     pub fn to_dxf(&self) -> String {
+        let scale = self.width_mm.map_or(1.0, |w| w / self.w as f64);
         let polys: Vec<Vec<Pt>> = self
             .flatten(0.05)
             .into_iter()
             .map(|p| {
                 p.into_iter()
-                    .map(|q| [q[0], self.h as f64 - q[1]])
+                    .map(|q| [q[0] * scale, (self.h as f64 - q[1]) * scale])
                     .collect()
             })
             .collect();

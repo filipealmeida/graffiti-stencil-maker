@@ -24,6 +24,13 @@ async function open(page: Page, buffer: Buffer, name = 'defective.stl') {
 const done = (page: Page) => expect(page.locator('.react-flow__node [title=done]')).toHaveCount(1)
 const tools = (page: Page) => page.getByRole('region', { name: 'Mesh repairs' }).last()
 const property = (page: Page, name: string) => page.getByRole('region', { name: 'Mesh properties' }).last().getByText(name, { exact: true }).locator('+ dd')
+async function enableDebug(page: Page, selector: string) {
+  const console = page.locator(selector)
+  const show = console.getByRole('button', { name: 'Show console', exact: true })
+  if (await show.isVisible()) await show.click()
+  const debug = console.getByRole('button', { name: 'Debug', exact: true })
+  if (await debug.getAttribute('aria-pressed') === 'false') await debug.click()
+}
 
 test('invalid meshes retain preview and diagnostics; cleaning updates stats, gates solid output, and supports undo', async ({ page }) => {
   await open(page, stl([...faces, [0, 0, 1], faces[0]]))
@@ -33,6 +40,7 @@ test('invalid meshes retain preview and diagnostics; cleaning updates stats, gat
   await expect(page.locator('.inspector').getByRole('link', { name: 'Download STL', exact: true })).toHaveCount(0)
   await expect(page.locator('.console .error').filter({ hasText: 'solid output blocked' }).first()).toBeVisible()
   await page.locator('.react-flow__node').dispatchEvent('dblclick')
+  await enableDebug(page, '.bench .console')
   await expect(page.locator('.bench-view canvas')).toBeVisible()
   expect((await page.locator('.bench-view canvas').boundingBox())!.height).toBeGreaterThanOrEqual(200)
   await expect(page.getByLabel(/show defects/)).toBeChecked()
@@ -91,6 +99,7 @@ test('tolerance welding fixes a crack and unsafe hole filling logs a visible fai
 test('malformed uploads, repeated failures, edits, undo and downloads log results', async ({ page }) => {
   await page.addInitScript(() => { Reflect.deleteProperty(window, 'showSaveFilePicker') })
   await open(page, stl())
+  await enableDebug(page, '.console')
   await done(page)
   await expect(page.locator('.console')).toContainText('Opened defective.stl')
   for (let i = 0; i < 2; i++) {

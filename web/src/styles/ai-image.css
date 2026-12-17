@@ -1,0 +1,5 @@
+.ai-image-panel input:not([type=checkbox]), .ai-image-panel textarea, .ai-image-panel select { width: 100%; min-width: 0; }
+.ai-image-numbers { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.ai-chat-history { max-height: 320px; overflow: auto; padding-left: 24px; }
+.ai-chat-history p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-image-panel fieldset:disabled { opacity: .7; }

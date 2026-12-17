@@ -243,11 +243,13 @@ pub fn round_corners(s: &Shapes, p: &CornerParams) -> (Shapes, Shapes, usize) {
         Shapes {
             w: s.w,
             h: s.h,
+            width_mm: s.width_mm,
             loops,
         },
         Shapes {
             w: s.w,
             h: s.h,
+            width_mm: s.width_mm,
             loops: preview,
         },
         count,
@@ -318,11 +320,13 @@ pub fn remove_islands(s: &Shapes, p: &IslandParams) -> (Shapes, Shapes, IslandRe
         Shapes {
             w: s.w,
             h: s.h,
+            width_mm: s.width_mm,
             loops: keep,
         },
         Shapes {
             w: s.w,
             h: s.h,
+            width_mm: s.width_mm,
             loops: removed,
         },
         rep,
@@ -373,6 +377,7 @@ mod tests {
         let s = Shapes {
             w: 160,
             h: 120,
+            width_mm: None,
             loops: vec![spike],
         };
         let p = CornerParams {
@@ -387,6 +392,7 @@ mod tests {
         let sq = Shapes {
             w: 120,
             h: 120,
+            width_mm: None,
             loops: vec![rect(10.0, 10.0, 50.0, 50.0)],
         };
         assert_eq!(round_corners(&sq, &p).2, 0);
@@ -398,6 +404,7 @@ mod tests {
         let wedge = Shapes {
             w: 100,
             h: 100,
+            width_mm: None,
             loops: vec![poly(&[[10.0, 40.0], [90.0, 50.0], [10.0, 60.0]])],
         };
         let p = CornerParams {
@@ -412,6 +419,7 @@ mod tests {
         let plate = Shapes {
             w: 100,
             h: 100,
+            width_mm: None,
             loops: vec![rect(0.0, 0.0, 100.0, 100.0), wedge.loops[0].clone()],
         };
         assert_eq!(round_corners(&plate, &p).2, 0);
@@ -429,6 +437,7 @@ mod tests {
         let s = Shapes {
             w: 200,
             h: 200,
+            width_mm: None,
             loops: vec![
                 rect(0.0, 0.0, 100.0, 100.0),
                 rect(40.0, 40.0, 4.0, 4.0),

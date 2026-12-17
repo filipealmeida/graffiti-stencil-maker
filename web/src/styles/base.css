@@ -5,7 +5,8 @@
   --line: #2c323a;
   --fg: #e6e9ee;
   --mut: #9aa4b2;
-  --acc: #ff8a1f;
+  --acc: #70b7ff;
+  --success: #5fd38d;
   --warn: #ffb020;
   --err: #ff8c8c;
   --warn-bg: #ffb02022;
@@ -36,6 +37,7 @@ body {
   flex-direction: column;
 }
 header {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   gap: 6px 10px;
@@ -123,6 +125,7 @@ summary.stage-post,
   color: var(--post);
 }
 main {
+  position: relative;
   flex: 1;
   display: flex;
   min-height: 0;

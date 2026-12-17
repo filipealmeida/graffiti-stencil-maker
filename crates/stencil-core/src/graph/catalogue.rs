@@ -212,13 +212,52 @@ pub(super) fn catalogue() -> Vec<NodeDef> {
             run: run_split,
         },
         NodeDef {
+            id: "colour_regions",
+            label: "Build colour regions",
+            stage: "trace",
+            inputs: vec![("image", "image", true)],
+            outputs: vec![("regions", "regions"), ("image", "image")],
+            params: vec![
+                num("colours", "Colours", 4.0, 2.0, 10.0, 1.0, None, true),
+                choice("mode", "Treatment", "flatten regions", &["flatten regions", "preserve shading"], None),
+                num("flatten", "Flatten shading (px)", 2.0, 0.0, 6.0, 0.5, None, false),
+                num("edge_sensitivity", "Boundary colour tolerance", 30.0, 1.0, 150.0, 1.0, None, false),
+                num("merge_distance", "Merge similar colours (Lab)", 0.0, 0.0, 50.0, 1.0, None, false),
+                num("min_area_mm2", "Minimum region area (mm²)", 0.1, 0.0, 100.0, 0.05, None, false),
+                num("width_mm", "Artwork width (mm)", 184.0, 20.0, 2000.0, 1.0, None, false),
+                json!({"name":"merges","label":"Colour merges","kind":"string","default":""}),
+            ],
+            doc: "Builds a shared vector colour partition. Flatten regions uses edge-aware smoothing and spatial cleanup; Preserve shading keeps quantized tone bands. Merge similar colours or select colours in the preview and merge them to flatten a gradient explicitly. Specks merge into neighbouring colours without leaving gaps. Artwork width sets physical scale for every downstream vector pattern; the stencil adds its margin without rescaling the artwork. Boundaries preserve source pixel edges, with collinear runs simplified.",
+            run: run_colour_regions,
+        },
+        NodeDef {
+            id: "lattice_pattern",
+            label: "Lattice pattern",
+            stage: "trace",
+            inputs: vec![],
+            outputs: vec![("pattern", "pattern")],
+            params: lattice_pattern_params(),
+            doc: "A reusable native vector lattice definition. Cell size and member width are millimetres, independent of image resolution. Phase shifts its origin in artwork coordinates. Connect to Apply vector tone patterns; per-colour overrides take precedence. Hierarchical designs that depend on bitmap decoration remain available only in the legacy raster node.",
+            run: run_lattice_pattern,
+        },
+        NodeDef {
+            id: "vector_tone_patterns",
+            label: "Apply vector tone patterns",
+            stage: "trace",
+            inputs: vec![("regions", "regions", true), ("pattern", "pattern", false)],
+            outputs: vec![("shapes", "shapes"), ("regions", "regions")],
+            params: vector_tone_params(),
+            doc: "Clips genuine vector lattices to colour regions before meshing: do not add Trace. Auto opens the darkest colour to paint, keeps the lightest as material, and patterns intermediate colours. Select a region to override its treatment. Use member width or target paint coverage, and choose whether lattice members are paint openings or retained material. A boundary rim keeps material around each region. Exact clipping may leave loose pieces: inspect the Vector stencil and add Bridges. Final mesh validation remains mandatory.",
+            run: run_vector_tones,
+        },
+        NodeDef {
             id: "tone_patterns",
             label: "Apply tone patterns",
             stage: "trace",
             inputs: vec![("image", "image", true)],
             outputs: vec![("mask", "mask"), ("tones", "image")],
             params: tone_params(),
-            doc: "Ranks reduced colours by lightness. By default the darkest is solid, the lightest empty, and intermediate colours use lattices. Each colour can override the type, spacing, coverage and angle. Patterned paint can leave stencil islands that need bridges. Up to 10 colours.",
+            doc: "Ranks reduced colours from darkest to lightest. Automatically, the darkest colour opens fully (an empty area in the stencil), the lightest retains material (a solid stencil area), and intermediate colours use lattices. Brighter intermediate colours get more paint openings and therefore less stencil material. Each colour can override the type, spacing, coverage and angle. Patterned paint can leave stencil islands that need bridges. Up to 10 colours.",
             run: run_tones,
         },
         NodeDef {
@@ -754,7 +793,15 @@ pub(super) fn split_outputs() -> Vec<(&'static str, &'static str)> {
 }
 
 pub(super) fn tone_params() -> Vec<Json> {
-    let mut lattice_kinds = vec!["auto", "lines", "dots", "crosshatch", "checker", "solid", "empty"];
+    let mut lattice_kinds = vec![
+        "auto",
+        "lines",
+        "dots",
+        "crosshatch",
+        "checker",
+        "solid",
+        "empty",
+    ];
     lattice_kinds.extend_from_slice(crate::lattice::LATTICES);
     let mut v = vec![
         num(
@@ -768,7 +815,13 @@ pub(super) fn tone_params() -> Vec<Json> {
             true,
         ),
         flag("invert", "Invert", false, None),
-        choice("lattice_default", "Default lattice type", "auto", &lattice_kinds, None),
+        choice(
+            "lattice_default",
+            "Default lattice type",
+            "auto",
+            &lattice_kinds,
+            None,
+        ),
         num(
             "spacing_mm",
             "Default pattern spacing (mm)",
@@ -792,13 +845,165 @@ pub(super) fn tone_params() -> Vec<Json> {
     ];
     for k in 1..=colour::MAX_RUNGS + 2 {
         let g = format!("Colour {k}");
-        v.push(choice(&format!("lattice_kind_{k}"), "Type", "auto", &lattice_kinds, Some(&g)));
-        v.push(num(&format!("lattice_spacing_{k}"), "Spacing (mm)", 0.0, 0.0, 20.0, 0.1, Some(&g), false));
-        v.push(num(&format!("lattice_cover_{k}"), "Coverage (%)", 0.0, 0.0, 95.0, 1.0, Some(&g), false));
-        v.push(num(&format!("lattice_angle_{k}"), "Angle (deg)", -1.0, -1.0, 360.0, 1.0, Some(&g), false));
-        v.push(flag(&format!("lattice_invert_{k}"), "Invert pattern", false, Some(&g)));
+        v.push(choice(
+            &format!("lattice_kind_{k}"),
+            "Type",
+            "auto",
+            &lattice_kinds,
+            Some(&g),
+        ));
+        v.push(num(
+            &format!("lattice_spacing_{k}"),
+            "Spacing (mm)",
+            0.0,
+            0.0,
+            20.0,
+            0.1,
+            Some(&g),
+            false,
+        ));
+        v.push(num(
+            &format!("lattice_cover_{k}"),
+            "Coverage (%)",
+            0.0,
+            0.0,
+            95.0,
+            1.0,
+            Some(&g),
+            false,
+        ));
+        v.push(num(
+            &format!("lattice_angle_{k}"),
+            "Angle (deg)",
+            -1.0,
+            -1.0,
+            360.0,
+            1.0,
+            Some(&g),
+            false,
+        ));
+        v.push(flag(
+            &format!("lattice_invert_{k}"),
+            "Invert pattern",
+            false,
+            Some(&g),
+        ));
     }
     v
+}
+
+fn lattice_pattern_params() -> Vec<Json> {
+    vec![
+        choice(
+            "kind",
+            "Lattice",
+            "hexagon",
+            crate::vector_lattice::KINDS,
+            None,
+        ),
+        num(
+            "cell_mm",
+            "Cell size (mm)",
+            2.5,
+            0.5,
+            50.0,
+            0.1,
+            None,
+            false,
+        ),
+        num(
+            "member_mm",
+            "Member width (mm)",
+            0.6,
+            0.05,
+            10.0,
+            0.05,
+            None,
+            false,
+        ),
+        num(
+            "angle",
+            "Rotation (deg)",
+            45.0,
+            0.0,
+            360.0,
+            1.0,
+            None,
+            false,
+        ),
+        num(
+            "phase_x_mm",
+            "Origin X (mm)",
+            0.0,
+            -50.0,
+            50.0,
+            0.1,
+            None,
+            false,
+        ),
+        num(
+            "phase_y_mm",
+            "Origin Y (mm)",
+            0.0,
+            -50.0,
+            50.0,
+            0.1,
+            None,
+            false,
+        ),
+    ]
+}
+
+fn vector_tone_params() -> Vec<Json> {
+    let mut kinds = vec!["auto", "solid", "empty"];
+    kinds.extend_from_slice(crate::vector_lattice::KINDS);
+    let mut params = lattice_pattern_params();
+    params[0] = choice("default_kind", "Default treatment", "auto", &kinds, None);
+    params.extend([
+        choice(
+            "size_mode",
+            "Control pattern by",
+            "member width",
+            &["member width", "paint coverage"],
+            None,
+        ),
+        num(
+            "coverage_pct",
+            "Target paint coverage (%)",
+            25.0,
+            1.0,
+            95.0,
+            1.0,
+            None,
+            false,
+        ),
+        choice(
+            "polarity",
+            "Lattice members are",
+            "paint openings",
+            &["paint openings", "retained material"],
+            None,
+        ),
+        choice(
+            "boundary",
+            "Region boundary",
+            "exact clip",
+            &["exact clip", "boundary rim"],
+            None,
+        ),
+        num(
+            "rim_mm",
+            "Boundary rim width (mm)",
+            0.6,
+            0.05,
+            10.0,
+            0.05,
+            None,
+            false,
+        ),
+        json!({"name":"assignments","label":"Colour treatments","kind":"string","default":""}),
+    ]);
+    params
 }
 
 pub fn node_types() -> Json {

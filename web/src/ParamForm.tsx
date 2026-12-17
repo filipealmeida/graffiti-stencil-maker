@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useState, type ReactNode } from 'react'
-import type { NodeType, ParamDef } from './api'
-import { SHARED_FIT, useStudio, type StudioNode } from './store'
+import { api, type NodeType, type ParamDef } from './api'
+import { reportError, SHARED_FIT, useStudio, type StudioNode } from './store'
 import SystemFont from './SystemFont'
 import { helpFor, plainLabel, unitOf } from './help'
 import { tonePalette } from './tonePalette'
@@ -68,12 +68,25 @@ export function Field({ p, value, onChange, nodeType }: { p: ParamDef; value: un
 // settings that mean nothing when the connector is none (the depth stays: it still sets the smallest tile)
 const NO_CONNECTOR = ['connector_d', 'clearance', 'spacing', 'segments', 'reinforce']
 
-export default function ParamForm({ node, type, layers, before }: { node: StudioNode; type: NodeType; layers?: number; before?: ReactNode }) {
+export default function ParamForm({ node, type, layers, before, toneTarget, onToneTarget }: { node: StudioNode; type: NodeType; layers?: number; before?: ReactNode; toneTarget?: string; onToneTarget?: (target: string) => void }) {
   const setParam = useStudio((s) => s.setParam)
   const runKey = useStudio((s) => s.runs[node.id]?.key)
   const palette = tonePalette(node, runKey)
+  const shapeSource = useStudio((s) => s.edges.find((e) => e.target === node.id && e.targetHandle === 'shapes'))
+  const shapeKey = useStudio((s) => shapeSource ? s.runs[shapeSource.source]?.key : undefined)
+  const physicalSource = useStudio((s) => s.nodes.find((n) => n.id === shapeSource?.source)?.data.type === 'vector_tone_patterns')
+  const [artworkWidth, setArtworkWidth] = useState<number>()
+  useEffect(() => {
+    let active = true
+    setArtworkWidth(undefined)
+    if (type.id === 'vector_stencil' && shapeKey) api.info(shapeKey, shapeSource?.sourceHandle ?? 'shapes').then((info) => {
+      if (active && typeof info.width_mm === 'number' && info.width_mm > 0) setArtworkWidth(info.width_mm)
+    }).catch((error) => { if (active) reportError(`Could not read vector artwork width: ${error}`, node.id) })
+    return () => { active = false }
+  }, [type.id, shapeKey, shapeSource?.sourceHandle])
+  const inheritedWidth = type.id === 'vector_stencil' && (physicalSource || artworkWidth !== undefined)
   // the picture of an Image node is not a setting
-  const editable = type.params.filter((p) => p.kind !== 'text' && !(type.id === 'source' && (p.name === 'resolution' || p.name === 'resolution_percent')))
+  const editable = type.params.filter((p) => p.kind !== 'text' && !(inheritedWidth && p.name === 'width_mm') && !(type.id === 'source' && (p.name === 'resolution' || p.name === 'resolution_percent')))
   const groups = palette ? ['', ...palette.map((c) => `Colour ${c.slot}`)] : [...new Set(editable.map((p) => p.group ?? ''))]
   const changed = editable.filter((p) => !same(node.data.params[p.name] ?? p.default, p.default))
   if (type.id === 'source' && Number(node.data.params.resolution_percent ?? 0) !== 100) {
@@ -89,9 +102,15 @@ export default function ParamForm({ node, type, layers, before }: { node: Studio
         {showHelp ? 'Hide help' : 'Show help'}
       </button>
       {before}
-      {groups.map((g) => (
+      {inheritedWidth && <p className="physical-width-note">Artwork width{artworkWidth !== undefined ? `: ${artworkWidth.toFixed(1)} mm` : ''} comes from the vector regions. Change artwork width in Build colour regions; the legacy plate width setting is ignored for this input.</p>}
+      {groups.map((g, index) => {
+        const target = g && (palette ? String(index) : type.id === 'tone_patterns' ? /^Colour (\d+)$/.exec(g)?.[1] : undefined)
+        const title = palette && g ? <><span className="tone-swatch" style={{ backgroundColor: palette[index - 1].hex }} />Colour {index}</> : g
+        return (
         <fieldset key={g}>
-          {g && <legend>{palette ? <><span className="tone-swatch" style={{ backgroundColor: palette[groups.indexOf(g) - 1].hex }} />Colour {groups.indexOf(g)}</> : g}</legend>}
+          {g && <legend>{target && onToneTarget
+              ? <button type="button" className="tone-target" aria-pressed={toneTarget === target} onClick={() => onToneTarget(target)}>{title}</button>
+              : title}</legend>}
           {editable.filter((p) => (p.group ?? '') === g && !(node.data.params.connector === 'none' && NO_CONNECTOR.includes(p.name))).map((p) => {
             const v = node.data.params[p.name] ?? p.default
             const isLayer = layers && node.data.type === 'remesh' && (p.name === 'layer_from' || p.name === 'layer_to')
@@ -107,7 +126,7 @@ export default function ParamForm({ node, type, layers, before }: { node: Studio
             )
           })}
         </fieldset>
-      ))}
+      )})}
       {changed.length > 0 && (
         <button className="reset-all" title="Back to the node's own defaults, not to the values a template set" onClick={() => changed.forEach((p) => setParam(node.id, p.name, p.default))}>
           Reset {changed.length} changed setting{changed.length > 1 ? 's' : ''} to default

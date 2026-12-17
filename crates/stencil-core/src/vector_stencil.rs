@@ -469,8 +469,19 @@ fn build_once(
     nudge: f64,
     window: Option<&Window>,
 ) -> Result<Output, String> {
+    let mut effective = p.clone();
+    if let Some(width) = shapes.width_mm {
+        if !width.is_finite() || width <= 0.0 {
+            return Err("physical artwork width must be positive and finite".into());
+        }
+        effective.width_mm = width + 2.0 * p.margin_mm;
+    }
+    let p = &effective;
+    if !p.width_mm.is_finite() {
+        return Err("stencil width must be finite".into());
+    }
     validate(p)?;
-    if shapes.w == 0 || shapes.h == 0 || shapes.loops.is_empty() {
+    if shapes.w == 0 || shapes.h == 0 || (shapes.loops.is_empty() && shapes.width_mm.is_none()) {
         return Err(
             "the shapes contain no closed outlines: trace a picture that has paint in it".into(),
         );
@@ -877,7 +888,7 @@ fn build_once(
         }
         crate::progress::step("bridge islands", 0.5);
         // A tiny union makes point-touching outlines share a manifold boundary.
-        material = repair_point_contacts(&material);
+        material = repair_edge_contacts(&material);
         if p.bridging && material.len() != 1 {
             return Err(format!(
                 "vector bridging left {} disconnected stencil components",

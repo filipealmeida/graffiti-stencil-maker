@@ -35,7 +35,7 @@ const ready = (async () => {
       return
     } catch (err) {
       why = 'threaded build missing or failed to start'
-      console.warn('multi-threaded engine unavailable, using one thread', err)
+      console.warn(`${new Date().toISOString()} [warn] multi-threaded engine unavailable, using one thread`, err)
     }
   }
   const st = await import('../pkg/stencil_wasm.js')
@@ -112,7 +112,7 @@ async function runGraph(m: Extract<WorkerRequest, { op: 'run' }>): Promise<Worke
     let last = performance.now()
     e.set_progress((label: string, frac: number) => {
       const now = performance.now()
-      const line: WorkerLog = { at: Date.now(), t: (Date.now() - t0) / 1000, level: 'info', node: id, type: node.type, msg: `↳ ${label}`, ms: Math.round(now - last) }
+      const line: WorkerLog = { at: Date.now(), t: (Date.now() - t0) / 1000, level: 'debug', node: id, type: node.type, msg: `↳ ${label}`, ms: Math.round(now - last) }
       last = now
       post(m.id, { node: id, state: { state: 'running', progress: frac, message: label }, log: [line], n, total: order.length })
     })

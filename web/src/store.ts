@@ -7,7 +7,9 @@ import {
 } from '@xyflow/react'
 import { api, type GraphJson, type LogLine, type NodeRun, type NodeType } from './api'
 import { nodeFindings } from './badges'
+import { rememberedAiParams } from './aiImage'
 import { nodeStarts } from './eta'
+import { visibleInputs } from './ports'
 
 export interface StudioData extends Record<string, unknown> {
   type: string
@@ -21,13 +23,19 @@ export const STORE_KEY = 'studio.graph.v1'
 const COLUMNS = { trace: { x: 0, w: 1150 }, stencil: { x: 1180, w: 530 }, post: { x: 1740, w: 400 } }
 export function stageColumn(stage: 'trace' | 'stencil' | 'post') { return COLUMNS[stage] }
 export const WORLD_END = 2140
-const NODE_W = 240
-const NODE_H = 170
+const NODE_W = 300
 /** First spot at or below/right of `want` inside the column that overlaps no existing node. */
-export function freeSpot(nodes: StudioNode[], span: { x: number; w: number }, want: { x: number; y: number }) {
-  const box = (n: StudioNode) => ({ x: n.position.x, y: n.position.y, w: n.measured?.width ?? NODE_W, h: n.measured?.height ?? NODE_H })
+export function freeSpot(nodes: StudioNode[], span: { x: number; w: number }, want: { x: number; y: number }, type: NodeType) {
+  const { types, edges } = useStudio.getState()
+  // Match graph.css before React Flow has measured a newly created card.
+  const height = (t: NodeType, linked: (string | null)[] = []) => 127 + 44 * Math.max(visibleInputs(t.inputs, linked).length, t.outputs.length)
+  const nodeHeight = height(type)
+  const box = (n: StudioNode) => ({
+    x: n.position.x, y: n.position.y, w: n.measured?.width ?? NODE_W,
+    h: n.measured?.height ?? (types[n.data.type] ? height(types[n.data.type], edges.filter((e) => e.target === n.id).map((e) => e.targetHandle ?? null)) : nodeHeight),
+  })
   const boxes = nodes.map(box)
-  const hits = (x: number, y: number) => boxes.some((b) => x < b.x + b.w + 16 && b.x < x + NODE_W + 16 && y < b.y + b.h + 16 && b.y < y + NODE_H + 16)
+  const hits = (x: number, y: number) => boxes.some((b) => x < b.x + b.w + 16 && b.x < x + NODE_W + 16 && y < b.y + b.h + 16 && b.y < y + nodeHeight + 16)
   const x0 = Math.min(Math.max(want.x, span.x + 10), Math.max(span.x + 10, span.x + span.w - NODE_W))
   const columns = Math.max(1, Math.floor((span.x + span.w - x0) / (NODE_W + 24)))
   for (let row = 0; row < 60; row++) {
@@ -140,7 +148,7 @@ export const useStudio = create<State>((set, get) => ({
     const id = toastId++
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, text, level: opts.level ?? 'info', undo: opts.undo }] }))
     setTimeout(() => get().dismissToast(id), opts.undo ? 8000 : 4000)
-    logAction(text, '', opts.level ?? 'info')
+    logAction(text, '', opts.level === 'error' ? 'error' : 'debug')
   },
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
   setShowHelp: (on) => { localStorage.setItem('studio.showHelp', on ? '1' : '0'); set({ showHelp: on }) }, busy: false, stopped: false, error: null,
@@ -184,14 +192,14 @@ export const useStudio = create<State>((set, get) => ({
     const t = get().types[type]
     const id = uid(type)
     const span = stageColumn(t.stage)
-    const position = freeSpot(get().nodes, span, pos ?? { x: span.x + 30, y: 40 })
+    const position = freeSpot(get().nodes, span, pos ?? { x: span.x + 30, y: 40 }, t)
     const defaults = Object.fromEntries(t.params.map((p) => [p.name, p.default]))
     const shared: Record<string, unknown> = {}
     for (const name of SHARED_FIT) {
       const peer = get().nodes.find((n) => name in n.data.params)
       if (peer && name in defaults) shared[name] = peer.data.params[name]
     }
-    const node: StudioNode = { id, type: 'studio', position, data: { type, params: { ...defaults, ...shared, ...(type === 'source' ? { resolution_percent: 100 } : {}), ...params }, title } }
+    const node: StudioNode = { id, type: 'studio', position, data: { type, params: { ...defaults, ...shared, ...(type === 'source' ? { resolution_percent: 100 } : {}), ...(type === 'ai_image' ? rememberedAiParams() : {}), ...params }, title } }
     const usage = { ...get().usage, [type]: (get().usage[type] ?? 0) + 1 }
     try { localStorage.setItem(USAGE_KEY, JSON.stringify(usage)) } catch { /* the count is a convenience */ }
     set((s) => ({ nodes: [...s.nodes, node], selected: id, usage }))
@@ -229,7 +237,7 @@ export const useStudio = create<State>((set, get) => ({
       if (!t) continue
       // a single node goes to the nearest free spot of its column; a group keeps its shape and shifts as a block
       const want = { x: n.position.x + 40 * pasteCount, y: n.position.y + 40 * pasteCount }
-      const position = clip.nodes.length === 1 ? freeSpot(nodes, stageColumn(t.stage), want) : want
+      const position = clip.nodes.length === 1 ? freeSpot(nodes, stageColumn(t.stage), want, t) : want
       fresh.push({ ...n, id: map.get(n.id)!, position, selected: true, measured: undefined, data: { ...n.data, params: structuredClone(n.data.params) } })
     }
     if (!fresh.length) { logAction('Paste failed: none of the copied node types are available', '', 'error'); return }
@@ -289,17 +297,15 @@ export const useStudio = create<State>((set, get) => ({
     const { addNode, connect } = get()
     set({ nodes: [], edges: [], runs: {}, selected: null })
     const src = addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
-    const red = addNode('reduce', { colours: 3 }, { x: 320, y: 60 })
-    const clean = addNode('clean_colours', {}, { x: 590, y: 60 })
-    const tp = addNode('tone_patterns', {}, { x: 860, y: 60 })
-    const st = addNode('stencil', { width_mm: 100, margin_mm: 6, layer_height_mm: 0.2 }, { x: stageColumn('stencil').x + 30, y: 60 })
-    connect({ source: src, sourceHandle: 'image', target: red, targetHandle: 'image' })
-    connect({ source: red, sourceHandle: 'image', target: clean, targetHandle: 'image' })
-    connect({ source: clean, sourceHandle: 'image', target: tp, targetHandle: 'image' })
+    const regions = addNode('colour_regions', {}, { x: 380, y: 60 })
+    const tp = addNode('vector_tone_patterns', { polarity: 'retained material' }, { x: 720, y: 60 })
+    const st = addNode('vector_stencil', { margin_mm: 8, layer_height_mm: 0.2 }, { x: stageColumn('stencil').x + 30, y: 60 })
+    connect({ source: src, sourceHandle: 'image', target: regions, targetHandle: 'image' })
+    connect({ source: regions, sourceHandle: 'regions', target: tp, targetHandle: 'regions' })
     const br = addNode('bridges', { raised_bridges: true, z_bridging: 'easy' }, { x: stageColumn('post').x + 30, y: 60 })
-    connect({ source: tp, sourceHandle: 'mask', target: st, targetHandle: 'mask' })
+    connect({ source: tp, sourceHandle: 'shapes', target: st, targetHandle: 'shapes' })
     connect({ source: st, sourceHandle: 'solid', target: br, targetHandle: 'body' })
-    set({ selected: tp })
+    set({ selected: tp, bench: tp })
   },
   colourSetStarter: (imageId, title) => {
     const { addNode, connect } = get()
@@ -415,9 +421,9 @@ export const useStudio = create<State>((set, get) => ({
   setRuns: (runs, busy, error = null) => set({ runs, busy, error }),
 }))
 
-export function logAction(msg: string, node = '', level: LogLine['level'] = 'info') {
+export function logAction(msg: string, node = '', level: LogLine['level'] = 'debug') {
   useStudio.getState().addLogs([{
-    ts: new Date().toLocaleTimeString(), ms: null, t: 0, level, node,
+    ts: new Date().toISOString(), ms: null, t: 0, level, node,
     type: node ? useStudio.getState().nodes.find((n) => n.id === node)?.data.type ?? 'Action' : 'Action',
     msg,
   }])
@@ -599,7 +605,7 @@ export function stopRunning() {
       : r
   }
   useStudio.setState({ runs, busy: false, stopped: true, error: null, draft: false })
-  st.addLogs([{ ts: new Date().toLocaleTimeString(), ms: null, t: 0, level: 'info', node: '', type: '', msg: 'Processing stopped by the user' }])
+  st.addLogs([{ ts: new Date().toISOString(), ms: null, t: 0, level: 'debug', node: '', type: '', msg: 'Processing stopped by the user' }])
 }
 
 /**
@@ -616,7 +622,7 @@ export function rerun() {
 function logFindings(id: string, runs: Record<string, NodeRun>) {
   const st = useStudio.getState()
   const type = st.nodes.find((n) => n.id === id)?.data.type ?? ''
-  const ts = new Date().toLocaleTimeString()
+  const ts = new Date().toISOString()
   st.addLogs(nodeFindings({ nodes: st.nodes, edges: st.edges, runs, types: st.types }, id)
     .map((b) => ({ ts, ms: null, t: 0, level: b.level, node: id, type, msg: b.text })))
 }
@@ -629,10 +635,12 @@ export async function runGraph(draft = false) {
   if (!full.nodes.length) { token++; runningSig = doneSig = null; api.cancel(); return st.setRuns({}, false) }
   const g = draft ? coarsen(full) : full
   if (draft && JSON.stringify(g) === JSON.stringify(full)) return
+  const targets = st.bench ? [st.bench] : undefined
   const sig = draft ? `draft:${JSON.stringify(g)}` : signature(st)
-  if (sig === runningSig || (sig === doneSig && !st.error)) return
+  const runSig = `${sig}:${targets ? JSON.stringify(targets) : 'all'}`
+  if (runSig === runningSig || (!targets && sig === doneSig && !st.error)) return
   const mine = ++token
-  runningSig = sig
+  runningSig = runSig
   doneSig = null
   for (const k of Object.keys(nodeStarts)) delete nodeStarts[k]
   // results of the previous run stay on screen, marked stale, until each node has its new one
@@ -644,7 +652,7 @@ export async function runGraph(draft = false) {
   useStudio.setState({ runs: merged, busy: true, stopped: false, error: null, progress: { done: 0, total: g.nodes.length } })
   const runStart = performance.now()
   try {
-    const r = await api.run(g, undefined, (step) => {
+    const r = await api.run(g, targets, (step) => {
       if (mine !== token) return
       const prev = merged[step.node]
       if (step.state.state === 'running' && nodeStarts[step.node] === undefined) nodeStarts[step.node] = performance.now()
@@ -655,7 +663,7 @@ export async function runGraph(draft = false) {
     if (mine !== token) return
     runningSig = null
     // a draft is never final: the full run must still happen
-    if (r.status === 'done' && !draft) doneSig = sig
+    if (r.status === 'done' && !draft && !targets) doneSig = sig
     useStudio.setState({ busy: false, error: r.error ?? null, draft: draft && r.status === 'done' })
     if (r.status === 'done' && !draft) {
       // findings are logged once the whole run settled, so errors a downstream node resolves arrive softened

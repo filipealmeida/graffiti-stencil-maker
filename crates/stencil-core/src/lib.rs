@@ -9,7 +9,7 @@ use islands::*;
 use layered::*;
 
 pub mod colour;
-pub mod lattice;
+pub mod colour_regions;
 mod cut_sheet;
 mod decimate;
 mod decode;
@@ -20,10 +20,13 @@ pub mod hardware;
 pub mod hinge;
 pub mod imageinfo;
 mod islands;
+pub mod lattice;
 mod layered;
 pub mod mesh;
 pub mod morphology;
 mod par;
+pub mod vector_lattice;
+pub mod vector_tones;
 #[cfg(not(target_arch = "wasm32"))]
 pub use par::init_threads;
 pub mod progress;

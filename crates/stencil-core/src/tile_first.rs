@@ -318,7 +318,7 @@ pub fn from_mask(
 /// A vector layout: the tiles are windows onto the outlines, cut exactly at the seams.
 pub fn from_shapes(shapes: &Shapes, lp: &LayoutParams) -> Result<Layout, String> {
     check_plate(lp)?;
-    if shapes.w == 0 || shapes.h == 0 || shapes.loops.is_empty() {
+    if shapes.w == 0 || shapes.h == 0 || (shapes.loops.is_empty() && shapes.width_mm.is_none()) {
         return Err(
             "the shapes contain no closed outlines: trace a picture that has paint in it".into(),
         );

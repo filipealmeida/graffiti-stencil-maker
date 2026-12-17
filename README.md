@@ -2,7 +2,8 @@
 
 Create island-free, watertight stencil STLs from PNG, JPG, BMP, or SVG images. The Rust engine powers both a
 command-line tool and a browser-based node-graph studio. The studio runs locally or on a static host; image
-processing happens in WebAssembly in your browser.
+processing happens in WebAssembly in your browser. The optional AI Image node sends prompts to your configured
+image/chat servers only when you explicitly request refinement or generation.
 
 ## Quick start
 
@@ -53,6 +54,8 @@ The page and engine worker share their request, result, progress, and error type
 
 - Raster and direct polygon-vector stencil generation, with Closest, Spread and Aligned island bridges and watertightness checks.
 - Image thresholding, colour reduction and splitting, tone patterns, and editable traced curves.
+- Studio AI Image source with ComfyUI/Unsloth/OpenRouter generation, external image import, prompt-refinement chat, session-only keys, and offline saved images.
+- A vector colour workflow with mergeable regions, physical lattice widths, per-colour treatments and interactive previews.
 - Optional raised bridges that preserve islands on the first layer.
 - Tiling, connector rods, threaded pads and mounting holes, joiner/extender plates, and ZIP export.
 - Experimental roll-up stencil seams, raised-back print-in-place hinges, slide-in split joints and removable stiffener rails.

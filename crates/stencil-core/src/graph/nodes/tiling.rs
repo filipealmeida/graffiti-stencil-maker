@@ -13,7 +13,12 @@ pub(in crate::graph) fn run_tile_layout(
     let diameter: f64 = p.s("connector_d").parse().unwrap_or(3.0);
     let lp = tf::LayoutParams {
         edits: tf::Edits::parse(p.s("edits"))?,
-        width: p.f("width_mm"),
+        width: match i.get("shapes") {
+            Some(Value::Shapes(s)) => s
+                .width_mm
+                .map_or(p.f("width_mm"), |w| w + 2.0 * p.f("margin_mm")),
+            _ => p.f("width_mm"),
+        },
         margin: p.f("margin_mm"),
         max_x: p.f("max_x"),
         max_y: p.f("max_y"),
@@ -77,7 +82,9 @@ pub(in crate::graph) fn run_cut_sheet(
                 s,
                 &tf::LayoutParams {
                     edits: tf::Edits::default(),
-                    width: p.f("width_mm"),
+                    width: s
+                        .width_mm
+                        .map_or(p.f("width_mm"), |w| w + 2.0 * p.f("margin_mm")),
                     margin: p.f("margin_mm"),
                     max_x: 1e6,
                     max_y: 1e6,

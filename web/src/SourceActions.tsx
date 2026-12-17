@@ -4,7 +4,7 @@ import Tooltip from './Tooltip'
 import messages from './messages'
 
 /** Replace or download the source file of an Image or 3D import node. */
-export default function SourceActions({ id, imageId, title, model = false }: { id: string; imageId: string; title?: string; model?: boolean }) {
+export default function SourceActions({ id, imageId, title, model = false, downloadOnly = false }: { id: string; imageId: string; title?: string; model?: boolean; downloadOnly?: boolean }) {
   const noun = model ? 'model' : 'picture'
   const open = async (f: File) => {
     logAction(`Opening ${noun}: ${f.name}`, id)
@@ -39,9 +39,9 @@ export default function SourceActions({ id, imageId, title, model = false }: { i
   }
   return (
     <div className="node-actions">
-      <Tooltip content={model ? messages.actions.replaceModel : messages.actions.replacePicture}><label className="btn">Open…
+      {!downloadOnly && <Tooltip content={model ? messages.actions.replaceModel : messages.actions.replacePicture}><label className="btn">Open…
         <input type="file" accept={model ? '.stl,.obj' : '.png,.jpg,.jpeg,.bmp,.svg'} hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) open(f) }} />
-      </label></Tooltip>
+      </label></Tooltip>}
       <Tooltip content={model ? 'Download the current model source (including applied repairs)' : 'Download the original picture loaded in this node'}><button disabled={!imageId} onClick={download}>Download</button></Tooltip>
     </div>
   )

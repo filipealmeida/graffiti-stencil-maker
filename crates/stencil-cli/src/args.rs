@@ -171,7 +171,7 @@ pub(crate) struct Args {
     /// outputs the node and port names are added to the file name
     #[arg(long, value_name = "FILE.svg")]
     pub(crate) svg: Option<PathBuf>,
-    /// Like --svg, as a DXF file for CAD and cutters (R12, picture pixels, y up, layer OUTLINE)
+    /// Like --svg, as DXF for CAD and cutters (R12, artwork mm when scaled, otherwise pixels; y up)
     #[arg(long, value_name = "FILE.dxf")]
     pub(crate) dxf: Option<PathBuf>,
     /// Use this font file for a Text node's system font: NAME=PATH, NAME being the PostScript name the studio saved
