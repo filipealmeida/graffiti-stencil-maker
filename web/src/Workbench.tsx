@@ -16,7 +16,7 @@ import { useStudio, type StudioNode } from './store'
 import { parseEdits, stringify, type LayoutInfo } from './layoutEdit'
 import useDialogFocus from './useDialogFocus'
 import CatalogueLabel from './CatalogueLabel'
-import LatticePanel from './LatticePanel'
+import LatticePanel, { VectorLatticePanel } from './LatticePanel'
 import ColourRegionPanel, { isColourWorkflow } from './ColourRegionPanel'
 import { useColourRegions } from './useColourRegions'
 import RegionView from './RegionView'
@@ -260,7 +260,7 @@ export default function Workbench() {
           </nav>}
           {isModel && <button className="mesh-info-toggle" aria-expanded={showMeshInfo} aria-controls={meshInfoId}
             onClick={() => setShowMeshInfo(!showMeshInfo)}>{showMeshInfo ? 'Hide information' : 'Show information'}</button>}
-          {t.id === 'tone_patterns' && <button className="btn" aria-expanded={showLattices} aria-controls="lattice-picker"
+          {(t.id === 'tone_patterns' || t.id === 'vector_tone_patterns') && <button className="btn" aria-expanded={showLattices} aria-controls="lattice-picker"
             onClick={() => setShowLattices(!showLattices)}>{showLattices ? 'Hide lattices' : 'Show lattices'}</button>}
           {t.id === 'tone_patterns' && cur?.id === 'out:mask' && <label className="tone-isolate" title={!canIsolateTone ? 'Select an available colour to isolate its pattern' : undefined}>
             <input type="checkbox" checked={isolateTone && canIsolateTone} disabled={!canIsolateTone}
@@ -318,6 +318,8 @@ export default function Workbench() {
           </Suspense>
         </section>
         {t.id === 'tone_patterns' && showLattices && <LatticePanel key={node.id} node={node} type={t} target={toneTarget} onTargetChange={setToneSelection} />}
+        {t.id === 'vector_tone_patterns' && showLattices && <VectorLatticePanel node={node} type={t} colour={selectedColours[0]}
+          colours={regions.info?.colours ?? []} onSelect={selectColour} linkedKind={linkedPattern.pattern_kind} />}
         {isModel && <aside className="bench-object-info" id={meshInfoId} aria-label="Object information">
           <h3>Object information</h3>
           <MeshProperties node={node} info={model.displayInfo} error={model.error} updating={!model.snapshot} />

@@ -370,6 +370,92 @@ test('colour regions template opens a preview-first vector workflow with editabl
   await settled(page)
 })
 
+test('vector preview zoom stays anchored to the cursor and toolbar zoom uses the centre', async ({ page }) => {
+  await open(page, 'Colour regions')
+  const preview = page.getByRole('dialog', { name: /Apply vector tone patterns preview/ })
+  const artwork = preview.getByRole('group', { name: 'Vector pattern artwork' })
+  let box = (await artwork.boundingBox())!
+  let cursor = { x: Math.round(box.x + box.width * 0.7), y: Math.round(box.y + box.height * 0.35) }
+  const at = (point: { x: number; y: number }) => artwork.evaluate((element, p) => {
+    const svg = element as SVGSVGElement
+    const result = new DOMPoint(p.x, p.y).matrixTransform(svg.getScreenCTM()!.inverse())
+    return { x: result.x, y: result.y }
+  }, point)
+  const anchoredWheel = async (delta: number) => {
+    const before = await at(cursor)
+    const viewBox = await artwork.getAttribute('viewBox')
+    await page.mouse.move(cursor.x, cursor.y)
+    await page.mouse.wheel(0, delta)
+    await expect(artwork).not.toHaveAttribute('viewBox', viewBox!)
+    const after = await at(cursor)
+    expect(after.x).toBeCloseTo(before.x, 5)
+    expect(after.y).toBeCloseTo(before.y, 5)
+  }
+  await anchoredWheel(-100)
+  await page.mouse.move(cursor.x, cursor.y)
+  await page.mouse.down()
+  await page.mouse.move(cursor.x + 30, cursor.y + 20, { steps: 4 })
+  await page.mouse.up()
+  await anchoredWheel(-100)
+  await anchoredWheel(100)
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  for (const name of ['Zoom in', 'Zoom out']) {
+    const before = await at(centre)
+    await preview.getByRole('button', { name, exact: true }).click()
+    const after = await at(centre)
+    expect(after.x).toBeCloseTo(before.x, 5)
+    expect(after.y).toBeCloseTo(before.y, 5)
+  }
+  await preview.getByRole('button', { name: 'Fit artwork', exact: true }).click()
+  await expect(artwork).toHaveAttribute('viewBox', '0 0 160 120')
+  // Exercise horizontal letterboxing as well as the initial vertical padding.
+  await page.setViewportSize({ width: 1800, height: 720 })
+  box = (await artwork.boundingBox())!
+  cursor = { x: Math.round(box.x + box.width * 0.65), y: Math.round(box.y + box.height * 0.7) }
+  await anchoredWheel(-100)
+  await anchoredWheel(100)
+  await expect(artwork).toHaveAttribute('viewBox', '0 0 160 120')
+})
+
+test('vector lattice gallery assigns supported patterns to the selected colour', async ({ page }) => {
+  await open(page, 'Colour regions')
+  const preview = page.getByRole('dialog', { name: /Apply vector tone patterns preview/ })
+  const gallery = preview.getByRole('complementary', { name: 'Lattice patterns' })
+  const palette = preview.locator('.region-palette button')
+  await expect(gallery).toContainText('Select a colour')
+  await expect(gallery.locator('.lattice-option').first()).toBeDisabled()
+  await expect(gallery.locator('.lattice-option')).toHaveCount(51)
+  await expect(gallery.getByText('hierarchical hexagon with kagome substructures', { exact: true })).toHaveCount(0)
+  const first = (await palette.nth(0).getAttribute('aria-label'))!.replace('Select colour ', '')
+  const second = (await palette.nth(1).getAttribute('aria-label'))!.replace('Select colour ', '')
+  await palette.nth(0).click()
+  const hexagon = gallery.getByRole('button', { name: `Apply hexagon to colour ${first}`, exact: true })
+  await hexagon.click()
+  await expect(hexagon).toHaveAttribute('aria-pressed', 'true')
+  await expect(preview.getByRole('combobox', { name: 'Pattern kind' })).toHaveValue('hexagon')
+  await preview.getByRole('spinbutton', { name: 'Cell size' }).first().fill('4')
+  await gallery.getByLabel('Apply to').selectOption(second)
+  await expect(palette.nth(1)).toHaveAttribute('aria-pressed', 'true')
+  await gallery.getByRole('button', { name: `Apply curved rectangle to colour ${second}`, exact: true }).click()
+  await expect(preview.getByRole('combobox', { name: 'Pattern kind' })).toHaveValue('curved rectangle')
+  await palette.nth(0).click()
+  await expect(hexagon).toHaveAttribute('aria-pressed', 'true')
+  await expect(preview.getByRole('spinbutton', { name: 'Cell size' }).first()).toHaveValue('4')
+  await preview.getByRole('button', { name: 'Hide lattices' }).click()
+  await expect(gallery).toHaveCount(0)
+  await preview.getByRole('button', { name: 'Show lattices' }).click()
+  await page.reload()
+  await page.locator('.react-flow__node').filter({ hasText: 'Apply vector tone patterns' }).dblclick()
+  const restored = page.getByRole('dialog', { name: /Apply vector tone patterns preview/ })
+  await restored.getByRole('group', { name: 'Region colours' }).getByRole('button', { name: `Select colour ${first}` }).click()
+  await expect(restored.getByRole('combobox', { name: 'Pattern kind' })).toHaveValue('hexagon')
+  await expect(restored.getByRole('spinbutton', { name: 'Cell size' }).first()).toHaveValue('4')
+  await restored.getByRole('group', { name: 'Region colours' }).getByRole('button', { name: `Select colour ${second}` }).click()
+  await expect(restored.getByRole('combobox', { name: 'Pattern kind' })).toHaveValue('curved rectangle')
+  await restored.getByRole('button', { name: 'Reset colour to defaults' }).click()
+  await expect(restored.getByRole('button', { name: `Apply curved rectangle to colour ${second}` })).toHaveAttribute('aria-pressed', 'false')
+})
+
 test('colour palette merges persist through browser reload and can be reset', async ({ page }) => {
   await open(page, 'Colour regions')
   await page.getByRole('dialog').getByRole('button', { name: 'Edit regions', exact: true }).click()
@@ -407,6 +493,11 @@ test('colour previews keep the header and artwork usable in a narrow window', as
   const params = (await preview.locator('.bench-params').boundingBox())!
   const artwork = (await preview.locator('.bench-view').boundingBox())!
   expect(artwork.y).toBeGreaterThanOrEqual(params.y + params.height)
+  const gallery = preview.getByRole('complementary', { name: 'Lattice patterns' })
+  const colour = await gallery.getByLabel('Apply to').locator('option').nth(1).getAttribute('value')
+  await gallery.getByLabel('Apply to').selectOption(colour!)
+  await gallery.getByRole('button', { name: `Apply hexagon to colour ${colour}` }).click()
+  await expect(gallery.getByRole('button', { name: `Apply hexagon to colour ${colour}` })).toHaveAttribute('aria-pressed', 'true')
 })
 
 test('tone preview offers a visual lattice picker for each colour', async ({ page }) => {

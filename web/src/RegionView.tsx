@@ -1,28 +1,48 @@
-import { useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ColourRegionsInfo } from './colourRegions'
 
 export default function RegionView({ info, selected, onSelect, pattern, onPhaseMove }: {
   info: ColourRegionsInfo; selected: string[]; onSelect: (colour: string, additive?: boolean) => void; pattern?: string
   onPhaseMove?: (dx: number, dy: number) => void
 }) {
-  const [zoom, setZoom] = useState(1)
-  const [pan, setPan] = useState({ x: 0, y: 0 })
+  const [{ zoom, pan }, setView] = useState({ zoom: 1, pan: { x: 0, y: 0 } })
   const svg = useRef<SVGSVGElement>(null)
+  const zoomBy = useCallback((factor: number, cursor?: { x: number; y: number }) => {
+    const box = svg.current?.getBoundingClientRect()
+    if (!box || !box.width || !box.height) return
+    // SVG centres the fitted viewBox, leaving padding when the aspect ratios differ.
+    const scale = Math.min(box.width / info.width, box.height / info.height)
+    const x = info.width / 2 + (cursor ? (cursor.x - box.left - box.width / 2) / scale : 0)
+    const y = info.height / 2 + (cursor ? (cursor.y - box.top - box.height / 2) / scale : 0)
+    setView((view) => {
+      const next = Math.min(32, Math.max(1, view.zoom * factor))
+      const delta = 1 / view.zoom - 1 / next
+      return { zoom: next, pan: { x: view.pan.x + x * delta, y: view.pan.y + y * delta } }
+    })
+  }, [info.width, info.height])
+  useEffect(() => {
+    const element = svg.current!
+    const wheel = (event: WheelEvent) => {
+      event.preventDefault()
+      if (event.deltaY) zoomBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, { x: event.clientX, y: event.clientY })
+    }
+    element.addEventListener('wheel', wheel, { passive: false })
+    return () => element.removeEventListener('wheel', wheel)
+  }, [zoomBy])
   const [phaseDelta, setPhaseDelta] = useState<{ x: number; y: number }>()
   const drag = useRef<{ x: number; y: number; px: number; py: number; moved: boolean; phase: boolean }>()
   const dragged = useRef(false)
   const width = info.width / zoom, height = info.height / zoom
   return <div className="region-view">
     <div className="region-tools" role="group" aria-label="Artwork zoom">
-      <button onClick={() => setZoom(Math.max(1, zoom / 1.4))} aria-label="Zoom out">−</button>
-      <button onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }) }}>Fit artwork</button>
-      <button onClick={() => setZoom(Math.min(32, zoom * 1.4))} aria-label="Zoom in">+</button>
+      <button onClick={() => zoomBy(1 / 1.4)} aria-label="Zoom out">−</button>
+      <button onClick={() => setView({ zoom: 1, pan: { x: 0, y: 0 } })}>Fit artwork</button>
+      <button onClick={() => zoomBy(1.4)} aria-label="Zoom in">+</button>
       <span>{Math.round(zoom * 100)}% · drag to pan · click a colour to select{onPhaseMove && ' · Alt-drag to move selected pattern origin'}</span>
       {phaseDelta && <span role="status">Origin move {phaseDelta.x.toFixed(2)}, {phaseDelta.y.toFixed(2)} mm · release to apply</span>}
     </div>
     <svg ref={svg} role="group" aria-label={pattern ? 'Vector pattern artwork' : 'Vector colour regions'}
       viewBox={`${pan.x} ${pan.y} ${width} ${height}`}
-      onWheel={(e) => { e.preventDefault(); setZoom((z) => Math.min(32, Math.max(1, z * (e.deltaY < 0 ? 1.15 : 1 / 1.15)))) }}
       onPointerDown={(e) => {
         if (e.button !== 0) return
         dragged.current = false
@@ -39,7 +59,7 @@ export default function RegionView({ info, selected, onSelect, pattern, onPhaseM
         if (d.moved) {
           const scale = Math.max(width / box.width, height / box.height)
           if (d.phase) setPhaseDelta({ x: (e.clientX - d.x) * scale * info.width_mm / info.width, y: (e.clientY - d.y) * scale * info.height_mm / info.height })
-          else setPan({ x: d.px - (e.clientX - d.x) * scale, y: d.py - (e.clientY - d.y) * scale })
+          else setView((view) => ({ ...view, pan: { x: d.px - (e.clientX - d.x) * scale, y: d.py - (e.clientY - d.y) * scale } }))
         }
       }}
       onPointerUp={() => {

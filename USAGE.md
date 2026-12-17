@@ -436,6 +436,9 @@ connections. Existing projects keep their original raster tone nodes and setting
   junctions, and clips them to colour boundaries. Its **Shapes** output goes directly to Vector stencil: do not
   add Trace. Select a colour in the artwork or palette and choose **Open to paint**, **Keep material**, or a
   **Pattern**. Automatic treatment opens the darkest colour, keeps the lightest, and patterns intermediate colours.
+  The **Lattice patterns** side panel lets you select a colour and assign it a pictured pattern; use **Show/Hide
+  lattices** to toggle it. Pictures are illustrative raster examples, not previews of the current physical settings
+  or polarity. The artwork preview shows the actual vector result.
 - Cell size, member width and pattern origin are millimetres. Rotation is in degrees; origin is expressed along
   the unrotated pattern axes. Choose **Member width** for direct physical control, or **Paint coverage** to solve
   member width against the repeating cell. The panel reports actual coverage after clipping; small regions need
@@ -449,7 +452,8 @@ connections. Existing projects keep their original raster tone nodes and setting
 - **Lattice pattern** (`lattice_pattern`) supplies a reusable vector style through the optional Pattern input.
   Colour overrides take precedence. It stores a pattern definition, not an already tiled sheet.
 
-The Regions and Pattern views support colour selection, highlighting, zoom and pan. Alt-drag in the Pattern view
+The Regions and Pattern views support colour selection, highlighting, zoom and pan. Wheel zoom stays anchored to
+the cursor; the zoom buttons keep the viewport centre fixed. **Fit artwork** resets zoom and pan. Alt-drag in the Pattern view
 moves the selected colours' pattern origins. Patterns remain vector
 geometry through clipping and are approximated only to a physical tolerance for polygon operations and meshing;
 their detail does not depend on source image resolution. SVG and DXF outlines retain the artwork's physical scale.
