@@ -1,10 +1,90 @@
 //! Hardware, legacy export, split-volume, pads and ring adapters.
 
 use super::super::types::Outputs;
-use super::super::{Engine, Parts, Value, P};
+use super::super::{Engine, Parts, Solid, Value, P};
 use super::tiling::connector_shape;
 use serde_json::{json, Value as Json};
 use std::{collections::HashMap, rc::Rc};
+
+pub(in crate::graph) fn run_transform_3d(
+    _: &Engine,
+    i: &HashMap<String, Value>,
+    p: &P,
+) -> Result<Outputs, String> {
+    let transform = |bytes: &[u8], name: &str| {
+        let mut mesh = crate::mesh::Mesh::from_stl(bytes).map_err(|e| format!("{name}: {e}"))?;
+        let (sx, sy, sz) = (p.f("scale_x"), p.f("scale_y"), p.f("scale_z"));
+        let (rx, ry, rz) = (
+            p.f("rotate_x").to_radians(),
+            p.f("rotate_y").to_radians(),
+            p.f("rotate_z").to_radians(),
+        );
+        let (sin_x, cos_x) = rx.sin_cos();
+        let (sin_y, cos_y) = ry.sin_cos();
+        let (sin_z, cos_z) = rz.sin_cos();
+        for point in &mut mesh.v {
+            let [x, y, z] = [point[0] * sx, point[1] * sy, point[2] * sz];
+            let (y, z) = (y * cos_x - z * sin_x, y * sin_x + z * cos_x);
+            let (x, z) = (x * cos_y + z * sin_y, -x * sin_y + z * cos_y);
+            let (x, y) = (x * cos_z - y * sin_z, x * sin_z + y * cos_z);
+            if [x, y, z]
+                .iter()
+                .any(|v| !v.is_finite() || v.abs() > f32::MAX as f64)
+            {
+                return Err(format!("{name}: transform exceeds STL coordinate limits"));
+            }
+            *point = [x, y, z];
+        }
+        Ok(mesh.to_stl())
+    };
+
+    match i.get("body") {
+        Some(Value::Solid(s)) => {
+            let stl = transform(&s.stl, "solid")?;
+            let mut stats = s.stats.clone();
+            let mesh = crate::mesh::Mesh::from_stl(&stl)?;
+            let (lo, hi) = mesh.bounds();
+            let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+            stats["size_mm"] = json!(size);
+            stats["width_mm"] = json!(size[0]);
+            stats["height_mm"] = json!(size[1]);
+            stats["thickness_mm"] = json!(size[2]);
+            stats["plate_top_mm"] = json!(hi[2]);
+            stats["triangles"] = json!(mesh.t.len());
+            stats["stl_bytes"] = json!(stl.len());
+            stats["watertight"] = json!(mesh.is_watertight());
+            let parts = Parts {
+                files: vec![("stencil.stl".into(), stl.clone())],
+                meta: json!({}),
+            };
+            Ok(vec![
+                ("solid", Value::Solid(Rc::new(Solid { stl, stats }))),
+                ("parts", Value::Parts(Rc::new(parts))),
+            ])
+        }
+        Some(Value::Parts(src)) => {
+            let files = src
+                .files
+                .iter()
+                .map(|(name, bytes)| {
+                    if name.to_ascii_lowercase().ends_with(".stl") {
+                        transform(bytes, name).map(|data| (name.clone(), data))
+                    } else {
+                        Ok((name.clone(), bytes.clone()))
+                    }
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(vec![(
+                "parts",
+                Value::Parts(Rc::new(Parts {
+                    files,
+                    meta: src.meta.clone(),
+                })),
+            )])
+        }
+        _ => Err("nothing is connected to the 'body' input: connect a solid or parts".into()),
+    }
+}
 
 pub(in crate::graph) fn run_hardware(
     _: &Engine,
@@ -960,4 +1040,70 @@ pub(in crate::graph) fn run_ring(
         "parts",
         Value::Parts(Rc::new(Parts { files, meta })),
     )])
+}
+
+#[cfg(test)]
+mod transform_3d_tests {
+    use super::*;
+    use crate::mesh::Mesh;
+
+    fn transformed(body: Value, params: Json) -> Outputs {
+        let mut inputs = HashMap::new();
+        inputs.insert("body".into(), body);
+        let p = crate::graph::P(params.as_object().unwrap().clone());
+        run_transform_3d(&Engine::new(), &inputs, &p).unwrap()
+    }
+
+    fn bounds(bytes: &[u8]) -> ([f64; 3], [f64; 3]) {
+        Mesh::from_stl(bytes).unwrap().bounds()
+    }
+
+    #[test]
+    fn scales_and_rotates_solids_and_only_stl_files_in_parts() {
+        let stl = Mesh::cuboid([1.0, 2.0, 3.0], [3.0, 5.0, 7.0]).to_stl();
+        let params = json!({
+            "scale_x": 2.0, "scale_y": 1.0, "scale_z": 1.0,
+            "rotate_x": 0.0, "rotate_y": 0.0, "rotate_z": 90.0
+        });
+        let solid = Solid {
+            stl: stl.clone(),
+            stats: json!({}),
+        };
+        let output = transformed(Value::Solid(Rc::new(solid)), params.clone());
+        let Some(Value::Solid(solid)) = output
+            .iter()
+            .find(|(name, _)| *name == "solid")
+            .map(|(_, value)| value)
+        else {
+            panic!("missing transformed solid");
+        };
+        let (lo, hi) = bounds(&solid.stl);
+        for (actual, expected) in lo.into_iter().zip([-5.0, 2.0, 3.0]) {
+            assert!((actual - expected).abs() < 1e-5);
+        }
+        for (actual, expected) in hi.into_iter().zip([-2.0, 6.0, 7.0]) {
+            assert!((actual - expected).abs() < 1e-5);
+        }
+        assert_eq!(solid.stats["size_mm"], json!([3.0, 4.0, 4.0]));
+
+        let meta = json!({"parts": "kept"});
+        let parts = Parts {
+            files: vec![
+                ("piece.STL".into(), stl),
+                ("drawing.svg".into(), b"<svg/>".to_vec()),
+            ],
+            meta: meta.clone(),
+        };
+        let output = transformed(Value::Parts(Rc::new(parts)), params);
+        let Some(Value::Parts(parts)) = output
+            .iter()
+            .find(|(name, _)| *name == "parts")
+            .map(|(_, value)| value)
+        else {
+            panic!("missing transformed parts");
+        };
+        assert_eq!(bounds(&parts.files[0].1), (lo, hi));
+        assert_eq!(parts.files[1].1, b"<svg/>");
+        assert_eq!(parts.meta, meta);
+    }
 }

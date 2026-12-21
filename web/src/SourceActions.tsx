@@ -11,7 +11,7 @@ export default function SourceActions({ id, imageId, title, model = false, downl
     try {
       const img = model ? await api.uploadModel(f) : await api.upload(f)
       // One update lets undo restore both the file and its title.
-      const params = 'format' in img ? { model_id: img.id, format: img.format } : { image_id: img.id }
+      const params = 'format' in img ? { model_id: img.id, format: img.format, allow_damaged: false } : { image_id: img.id }
       checkpoint()
       useStudio.setState((st) => ({ nodes: st.nodes.map((n) => (n.id === id ? { ...n, data: { ...n.data, title: img.name, params: { ...n.data.params, ...params } } } : n)) }))
       checkpoint()

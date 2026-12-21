@@ -186,9 +186,111 @@ pub(super) fn repair(mut m: Mesh, action: &str, tolerance: f64) -> Result<Mesh, 
         "orient" => orient(&mut m)?,
         "weld" => weld(&mut m, tolerance)?,
         "fill" => fill(&mut m, tolerance)?,
+        "stitch" => stitch(&mut m)?,
         _ => return Err(format!("unknown mesh repair '{action}'")),
     }
     prepare(m)
+}
+
+fn stitch(m: &mut Mesh) -> Result<(), String> {
+    let before = inspect(m);
+    if before["degenerate"] != 0 || before["duplicate_faces"] != 0 {
+        return Err("remove degenerate and duplicate faces before stitching boundary edges".into());
+    }
+    let edges = edge_map(m);
+    let boundary: Vec<_> = edges
+        .iter()
+        .filter_map(|(&(a, b), uses)| (uses.len() == 1).then_some((a, b, uses[0].0)))
+        .collect();
+    let mut neighbors = HashMap::<usize, Vec<usize>>::new();
+    for &(a, b, _) in &boundary {
+        neighbors.entry(a).or_default().push(b);
+        neighbors.entry(b).or_default().push(a);
+    }
+    let mut sorted: [Vec<usize>; 3] = std::array::from_fn(|axis| {
+        let mut ids: Vec<_> = neighbors.keys().copied().collect();
+        ids.sort_unstable_by(|&a, &b| m.v[a][axis].total_cmp(&m.v[b][axis]).then(a.cmp(&b)));
+        ids
+    });
+    let mut plans = HashMap::<usize, Vec<(usize, usize, Vec<usize>)>>::new();
+    for &(a, b, face) in &boundary {
+        let dir = sub(m.v[b], m.v[a]);
+        let axis = (0..3)
+            .max_by(|&x, &y| dir[x].abs().total_cmp(&dir[y].abs()))
+            .unwrap();
+        let (lo, hi) = (
+            m.v[a][axis].min(m.v[b][axis]),
+            m.v[a][axis].max(m.v[b][axis]),
+        );
+        let ids = &mut sorted[axis];
+        let start = ids.partition_point(|&i| m.v[i][axis] <= lo);
+        let end = ids.partition_point(|&i| m.v[i][axis] < hi);
+        let collinear = |i: usize| cross(dir, sub(m.v[i], m.v[a])).iter().all(|&x| x == 0.0);
+        let mut points: Vec<_> = ids[start..end]
+            .iter()
+            .copied()
+            .filter(|i| collinear(*i) && neighbors[i].iter().any(|&j| collinear(j)))
+            .collect();
+        if !points.is_empty() {
+            if dir[axis] < 0.0 {
+                points.reverse();
+            }
+            plans.entry(face).or_default().push((a, b, points));
+        }
+    }
+    if plans.is_empty() {
+        return Err("no exactly collinear boundary edges could be stitched".into());
+    }
+    let mut triangles = Vec::with_capacity(m.t.len());
+    for (i, &triangle) in m.t.iter().enumerate() {
+        let mut parts = vec![triangle];
+        if let Some(steps) = plans.get(&i) {
+            for (a, b, points) in steps {
+                let index = parts
+                    .iter()
+                    .position(|t| t.contains(a) && t.contains(b))
+                    .ok_or("boundary stitching could not split a face safely")?;
+                let t = parts.swap_remove(index);
+                let k = (0..3)
+                    .find(|&k| {
+                        (t[k] == *a && t[(k + 1) % 3] == *b) || (t[k] == *b && t[(k + 1) % 3] == *a)
+                    })
+                    .unwrap();
+                let mut sequence = points.clone();
+                if t[k] != *a {
+                    sequence.reverse();
+                }
+                let mut start = t[k];
+                for end in sequence.into_iter().chain(std::iter::once(t[(k + 1) % 3])) {
+                    parts.push([start, end, t[(k + 2) % 3]]);
+                    start = end;
+                }
+            }
+        }
+        triangles.extend(parts);
+    }
+    let candidate = Mesh {
+        v: m.v.clone(),
+        t: triangles,
+    };
+    let after = inspect(&candidate);
+    for key in [
+        "degenerate",
+        "duplicate_faces",
+        "nonmanifold_edges",
+        "winding_edges",
+    ] {
+        if after[key].as_u64() > before[key].as_u64() {
+            return Err(
+                "boundary stitching would introduce new defects; no changes were applied".into(),
+            );
+        }
+    }
+    if after["boundary_edges"].as_u64() >= before["boundary_edges"].as_u64() {
+        return Err("boundary stitching did not reduce open edges; no changes were applied".into());
+    }
+    *m = candidate;
+    Ok(())
 }
 
 fn orient(m: &mut Mesh) -> Result<(), String> {
@@ -541,6 +643,38 @@ mod tests {
         let r = repair(m, "clean", 0.01).unwrap();
         assert_eq!(r.t.len(), 12);
         assert_eq!(inspect(&r)["valid"], true);
+    }
+
+    #[test]
+    fn stitches_collinear_t_junctions_after_cleaning_without_moving_surface() {
+        let mut m = cube();
+        let [a, b, c] = m.t[0];
+        let midpoint = m.v.len();
+        m.v.push(std::array::from_fn(|k| (m.v[a][k] + m.v[b][k]) / 2.0));
+        m.t[0] = [a, midpoint, c];
+        m.t.push([midpoint, b, c]);
+        m.t.push([a, b, midpoint]);
+        assert!(repair(m.clone(), "stitch", 0.01).is_err());
+        let clean = repair(m, "clean", 0.01).unwrap();
+        assert_eq!(inspect(&clean)["boundary_edges"], 3);
+        let repaired = repair(clean.clone(), "stitch", 0.01).unwrap();
+        assert_eq!(inspect(&repaired)["valid"], true);
+        assert_eq!(repaired.v, clean.v);
+        assert_eq!(repaired.volume(), clean.volume());
+        assert!(repair(cube(), "stitch", 0.01).is_err());
+    }
+
+    #[test]
+    fn stitching_does_not_move_nearby_noncollinear_boundaries() {
+        let mut m = cube();
+        let [a, b, c] = m.t[0];
+        let midpoint = m.v.len();
+        let mut point = std::array::from_fn(|k| (m.v[a][k] + m.v[b][k]) / 2.0);
+        point[2] += 0.001;
+        m.v.push(point);
+        m.t[0] = [a, midpoint, c];
+        m.t.push([midpoint, b, c]);
+        assert!(repair(m, "stitch", 0.01).is_err());
     }
 
     #[test]

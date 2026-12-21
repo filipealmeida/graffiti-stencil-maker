@@ -536,6 +536,38 @@ test('store loading migrates and fills defaults while clearing transient run and
   expect(useStudio.getState().selected).toBeNull()
 })
 
+test('templates continue from an image output and retain its upstream graph', async () => {
+  const { useStudio } = await import('../src/store')
+  const type = (
+    id: string,
+    inputs: NodeType['inputs'],
+    outputs: NodeType['outputs'],
+    stage: NodeType['stage'] = 'trace',
+  ): NodeType => ({ id, label: id, stage, inputs, outputs, params: [], doc: '' })
+  useStudio.getState().setTypes([
+    type('source', [], [{ name: 'image', type: 'image' }]),
+    type('transform', [{ name: 'image', type: 'image', required: true }], [{ name: 'image', type: 'image' }]),
+    type('threshold', [{ name: 'image', type: 'image', required: true }], [{ name: 'mask', type: 'mask' }]),
+    type('stencil', [{ name: 'mask', type: 'mask', required: true }], [{ name: 'solid', type: 'solid' }], 'stencil'),
+    type('bridges', [{ name: 'body', type: 'solid', required: true }], [{ name: 'solid', type: 'solid' }], 'post'),
+  ])
+  const state = useStudio.getState()
+  const source = state.addNode('source')
+  const transform = state.addNode('transform')
+  const unrelated = state.addNode('source')
+  state.connect({ source, sourceHandle: 'image', target: transform, targetHandle: 'image' })
+
+  useStudio.getState().starter('', '', { nodeId: transform, output: 'image' })
+
+  const graph = useStudio.getState()
+  expect(graph.nodes.map((node) => node.id)).not.toContain(unrelated)
+  expect(graph.nodes.find((node) => node.id === transform)?.data.type).toBe('transform')
+  expect(graph.edges).toContainEqual(expect.objectContaining({ source, target: transform }))
+  const threshold = graph.nodes.find((node) => node.data.type === 'threshold')
+  expect(threshold).toBeDefined()
+  expect(graph.edges).toContainEqual(expect.objectContaining({ source: transform, sourceHandle: 'image', target: threshold?.id }))
+})
+
 test('store removal prunes connected edges and clears selected node', async () => {
   const { useStudio } = await import('../src/store')
   const source = studioNode('source', 'source')

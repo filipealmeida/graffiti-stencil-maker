@@ -61,6 +61,9 @@ pub fn findings(ty: &str, params: &Json, infos: &[Json]) -> Vec<Finding> {
             }
         }
         if s.is_object() {
+            if s["import_checks_passed"] == json!(false) {
+                add(Level::Error, "imported mesh failed solid checks".into());
+            }
             if n(&s["islands_remaining"]) > 0.0 {
                 add(
                     Level::Error,
@@ -300,6 +303,16 @@ mod tests {
         assert!(f.iter().any(|x| x.text.contains("not watertight")));
         assert!(f.iter().any(|x| x.text.contains("heavy to slice")));
         assert!(f.iter().any(|x| x.text.contains("thinner than a nozzle")));
+    }
+
+    #[test]
+    fn invalid_import_is_reported_even_when_its_edges_are_watertight() {
+        let info =
+            json!({"kind": "solid", "stats": {"watertight": true, "import_checks_passed": false}});
+        let findings = findings("mesh_import", &json!({}), &[info]);
+        assert!(findings
+            .iter()
+            .any(|f| f.level == Level::Error && f.text == "imported mesh failed solid checks"));
     }
 
     #[test]

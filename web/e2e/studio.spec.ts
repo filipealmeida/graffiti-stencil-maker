@@ -1481,7 +1481,7 @@ test('the Report panel gives a print verdict, lists findings and times each node
   await page.locator('.menu button').filter({ hasText: 'Tiles first' }).click()
   await expect(page.locator('.report')).toHaveCount(0)
   await page.getByRole('button', { name: 'Report', exact: true }).click()
-  await expect(page.locator('.report')).toContainText('run the graph first')
+  await expect(page.locator('.report .verdict')).toHaveText(/ready|check|blocked/)
   await page.getByRole('button', { name: 'Report', exact: true }).click()
   await expect(page.locator('.report')).toHaveCount(0)
   await page.getByRole('button', { name: 'Report', exact: true }).click()

@@ -37,6 +37,7 @@ import {
   signature,
   checkpoint,
   STORE_KEY,
+  type TemplateInput,
   undo,
   useStudio,
   logAction,
@@ -57,6 +58,7 @@ function Canvas() {
     nodes: state.nodes,
     edges: state.edges,
     types: state.types,
+    selected: state.selected,
     pname: state.pname,
     setPname: state.setPname,
     savedSig: state.savedSig,
@@ -130,7 +132,15 @@ function Canvas() {
   const tpl = useRef<HTMLDivElement>(null);
   const pm = useRef<HTMLDivElement>(null);
   const sliding = useRef(false);
-  const hasSource = s.nodes.some((n) => n.data.type === "source");
+  const imageOutputs = s.nodes.flatMap((node) =>
+    (s.types[node.data.type]?.outputs ?? [])
+      .filter((output) => output.type === "image")
+      .map((output) => ({ node, output: output.name })),
+  );
+  const templateImage = imageOutputs.find(({ node }) => node.id === s.selected)
+    ?? imageOutputs.find(({ node }) => node.data.type === "source")
+    ?? imageOutputs[imageOutputs.length - 1];
+  const hasImageOutput = !!templateImage;
   const closeMenus = useCallback(() => {
     setMenu(null)
     setPmenu(false)
@@ -377,17 +387,16 @@ function Canvas() {
       s.cutSheetStarter,
     ],
   ] as const;
-  const runTemplate = (make: (imageId: string, title: string) => void) => {
-    const src = s.nodes.find((n) => n.data.type === "source");
-    if (src) {
-      checkpoint()
-      make(String(src.data.params.image_id), String(src.data.title ?? "image"));
-      checkpoint()
-      s.toast(messages.actions.appliedTemplate, { undo })
-      fit();
-      setMenu(null);
-      setCmdOpen(false);
-    }
+  const runTemplate = (make: (imageId: string, title: string, input?: TemplateInput) => void) => {
+    if (!templateImage) return;
+    const { node, output } = templateImage;
+    checkpoint()
+    make(String(node.data.params.image_id ?? ""), String(node.data.title ?? "image"), { nodeId: node.id, output });
+    checkpoint()
+    s.toast(messages.actions.appliedTemplate, { undo })
+    fit();
+    setMenu(null);
+    setCmdOpen(false);
   };
   const current = Object.values(s.types).filter((t) => !t.legacy);
   const popular = current.sort(
@@ -520,7 +529,7 @@ function Canvas() {
               {templates.map(([name, doc, make]) => (
                 <button
                   key={name}
-                  disabled={!hasSource}
+                  disabled={!hasImageOutput}
                   onClick={() => runTemplate(make)}
                 >
                   <b>{name}</b>
@@ -528,9 +537,9 @@ function Canvas() {
                 </button>
               ))}
               <small className="menu-note">
-                {hasSource
-                  ? "Replaces the current graph (Ctrl+Z undoes it)."
-                  : "Open an image first."}
+                {hasImageOutput
+                  ? "Rebuilds from this image output (Ctrl+Z undoes it)."
+                  : "Add a node with an image output first."}
               </small>
             </div>
           )}

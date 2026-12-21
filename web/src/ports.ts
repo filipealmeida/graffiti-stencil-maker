@@ -56,6 +56,10 @@ const TABLE: Table = {
   cut_sheet: { in: { tiles: { ...plan, hint: 'Connect this or outlines', either: true }, shapes: { ...outlines, hint: 'Connect this or a tile plan', or: true } }, out: { sheet: { label: 'sheet', hint: 'The cut lines of every part on the sheets, in millimetres' } } },
   tile_layout: { in: { mask: { ...paint, hint: 'Connect this or outlines', either: true }, shapes: { ...outlines, hint: 'Connect this or paint', or: true } } },
   bridges: { out: { solid: { label: 'solid', hint: 'The bridged model (with a solid in)' }, parts: { label: 'parts', hint: 'The bridged tiles' } } },
+  transform_3d: {
+    in: { body: { label: 'body', hint: 'A solid or set of parts to transform' } },
+    out: { solid: { label: 'solid', hint: 'The transformed model (with a solid in)' }, parts: { label: 'parts', hint: 'The transformed STL files (with parts in)' } },
+  },
   roll_up_seams: {
     in: { body: { label: 'body', hint: 'A flat plate at least 3 mm thick. Run Bridges and any split before Roll-up seams' } },
     out: {

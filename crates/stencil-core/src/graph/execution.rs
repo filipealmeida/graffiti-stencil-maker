@@ -107,6 +107,7 @@ impl Engine {
             if matches!(
                 ty,
                 "bridges"
+                    | "transform_3d"
                     | "remesh"
                     | "pads"
                     | "ring"
@@ -122,7 +123,7 @@ impl Engine {
                 };
                 !meta["roll_up"].is_null() || !meta["hinge"].is_null()
             }) {
-                let m = "geometry-changing nodes cannot follow experimental hinges: bridge, split, simplify and add hardware before hinging".to_string();
+                let m = "geometry-changing nodes cannot follow experimental hinges: transform, bridge, split, simplify and add hardware before hinging".to_string();
                 say("error", &id, ty, m.clone(), None);
                 fail(&mut nodes_json, &mut results, m);
                 continue;

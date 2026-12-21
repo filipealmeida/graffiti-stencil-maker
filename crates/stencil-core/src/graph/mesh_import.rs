@@ -1,6 +1,7 @@
 use super::*;
 use crate::mesh::Mesh;
 
+#[cfg(test)]
 pub(super) fn read(bytes: &[u8], format: &str) -> Result<Mesh, String> {
     let m = parse(bytes, format)?;
     super::mesh_repair::validate(&m)?;
@@ -144,7 +145,11 @@ pub(super) fn run(e: &Engine, _: &HashMap<String, Value>, p: &P) -> Result<Outpu
         .uploads
         .get(id)
         .ok_or("the model is no longer loaded: open it again")?;
-    let mut m = read(bytes, p.s("format"))?;
+    let allow_damaged = p.b("allow_damaged");
+    let mut m = parse(bytes, p.s("format"))?;
+    if !allow_damaged {
+        super::mesh_repair::validate(&m)?;
+    }
     let (lo, _) = m.bounds();
     for v in &mut m.v {
         for k in 0..3 {
@@ -152,7 +157,11 @@ pub(super) fn run(e: &Engine, _: &HashMap<String, Value>, p: &P) -> Result<Outpu
         }
     }
     // Revalidate after scaling and conversion to STL precision.
-    m = read(&m.to_stl(), "stl")?;
+    m = parse(&m.to_stl(), "stl")?;
+    if !allow_damaged {
+        super::mesh_repair::validate(&m)?;
+    }
+    let inspection = super::mesh_repair::inspect(&m);
     let (lo, hi) = m.bounds();
     let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let layer = p.f("layer_height_mm");
@@ -167,7 +176,8 @@ pub(super) fn run(e: &Engine, _: &HashMap<String, Value>, p: &P) -> Result<Outpu
         "size_mm": size, "width_mm": size[0], "height_mm": size[1],
         "thickness_mm": size[2], "plate_top_mm": hi[2], "layer_height_mm": layer,
         "layers": (size[2] / layer).ceil() as u64,
-        "margin_mm": margin, "flip": false, "watertight": true,
+        "margin_mm": margin, "flip": false, "watertight": inspection["watertight"],
+        "import_checks_passed": inspection["valid"],
         "triangles": m.t.len(), "stl_bytes": stl.len(),
         "volume_mm3": m.volume(),
         "islands_remaining": crate::tile_bridge::components(&m).0.saturating_sub(1),
@@ -315,6 +325,37 @@ mod tests {
             let g = json!({"nodes": [{"id": "m", "type": "mesh_import", "params": params}], "edges": []});
             let r = e.run(&g, None, &|| 0.0);
             assert_eq!(r["nodes"]["m"]["state"], "error", "{r}");
+        }
+    }
+
+    #[test]
+    fn damaged_import_requires_opt_in_and_reports_actual_topology() {
+        let mut mesh = cube();
+        mesh.t.pop();
+        let mut e = Engine::new();
+        let id = e.add_model(mesh.to_stl(), "stl").unwrap()["id"].clone();
+        let graph = |allow: bool| {
+            json!({
+                "nodes": [
+                    {"id": "m", "type": "mesh_import", "params": {"model_id": id, "allow_damaged": allow}},
+                    {"id": "b", "type": "bridges", "params": {}}
+                ],
+                "edges": [{"from": ["m", "solid"], "to": ["b", "body"]}]
+            })
+        };
+        let blocked = e.run(&graph(false), None, &|| 0.0);
+        assert_eq!(blocked["nodes"]["m"]["state"], "error", "{blocked}");
+        let allowed = e.run(&graph(true), None, &|| 0.0);
+        for node in ["m", "b"] {
+            assert_eq!(allowed["nodes"][node]["state"], "done", "{allowed}");
+            let Value::Solid(s) = e
+                .value(allowed["nodes"][node]["key"].as_str().unwrap(), "solid")
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(s.stats["watertight"], false);
+            assert_eq!(s.stats["import_checks_passed"], false);
         }
     }
 

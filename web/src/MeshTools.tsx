@@ -34,6 +34,7 @@ export function useModelInspection(node: StudioNode | undefined, preview = false
 
 const REPAIRS = [
   { action: 'clean', label: 'Remove degenerate and duplicate faces', hint: 'Removes zero-area faces, repeated faces and opposing coincident face pairs. No vertices are moved.' },
+  { action: 'stitch', label: 'Stitch collinear boundary edges', hint: 'Splits exactly overlapping boundary edges at existing vertices without moving the surface. Remove degenerate and duplicate faces first.' },
   { action: 'orient', label: 'Fix winding', hint: 'Makes neighboring faces consistently oriented, then reverses the whole mesh if its signed volume is negative. Does not move vertices.' },
   { action: 'weld', label: 'Weld nearby vertices', hint: 'Changes geometry: merges vertices within the source-coordinate tolerance. May create degenerate faces; inspect and clean afterwards.' },
   { action: 'fill', label: 'Fill planar holes', hint: 'Changes geometry: closes simple, unbranched boundary loops of up to 2048 vertices. Refuses non-planar loops outside the tolerance. Can close intentional openings.' },
@@ -44,6 +45,7 @@ export default function MeshTools({ node, info, error }: { node: StudioNode; inf
   const [tolerance, setTolerance] = useState(0.01)
   const [message, setMessage] = useState<{ nodeId: string; modelId: string; text: string } | null>(null)
   const modelId = String(node.data.params.model_id ?? '')
+  const allowed = node.data.params.allow_damaged === true
   const repair = async (action: string, label: string) => {
     setBusy(true)
     setMessage(null)
@@ -61,7 +63,7 @@ export default function MeshTools({ node, info, error }: { node: StudioNode; inf
         ...n, data: { ...n.data, params: { ...n.data.params, model_id: result.id, format: result.format } },
       } : n) }))
       checkpoint()
-      const summary = `${label}: ${info?.triangles ?? '?'} → ${after.triangles} triangles; ${info?.vertices ?? '?'} → ${after.vertices} vertices; ${after.valid ? 'solid checks passed' : 'defects remain; solid output blocked'}`
+      const summary = `${label}: ${info?.triangles ?? '?'} → ${after.triangles} triangles; ${info?.vertices ?? '?'} → ${after.vertices} vertices; ${after.valid ? 'solid checks passed' : `defects remain; solid output ${allowed ? 'allowed with risk' : 'blocked'}`}`
       setMessage({ nodeId: node.id, modelId: result.id, text: summary })
       logAction(summary, node.id)
     } catch (e) {
@@ -75,17 +77,17 @@ export default function MeshTools({ node, info, error }: { node: StudioNode; inf
     <h4>Repair tools</h4>
     {error && <p className="err" role="alert">{error}</p>}
     {!info && !error && <p>Inspecting mesh…</p>}
-    {info && <p className={info.valid ? 'mut' : 'err'}>{info.valid ? 'Solid checks passed.' : 'Defects found; solid output blocked. Open preview to locate defects.'}</p>}
+    {info && <p className={info.valid ? 'mut' : 'err'}>{info.valid ? 'Solid checks passed.' : allowed ? 'Defects found; damaged solid output is allowed. Processing may fail or produce invalid results. Inspect exports.' : 'Defects found; solid output blocked. Open preview to locate defects.'}</p>}
     <fieldset disabled={busy || !info}>
       <legend>Conservative repairs</legend>
-      {REPAIRS.slice(0, 2).map((r) => <button key={r.action} title={r.hint} onClick={() => void repair(r.action, r.label)}>{r.label}</button>)}
+      {REPAIRS.slice(0, 3).map((r) => <button key={r.action} title={r.hint} onClick={() => void repair(r.action, r.label)}>{r.label}</button>)}
     </fieldset>
     <fieldset disabled={busy || !info}>
       <legend>Geometry-changing repairs</legend>
       <p className="mut">May change dimensions or close intentional openings.</p>
       <label>Tolerance (source mm)<input className="numbox" aria-label="Repair tolerance" type="number" min={0.000001} max={10} step={0.001} value={tolerance}
         onChange={(e) => setTolerance(e.target.valueAsNumber)} /></label>
-      {REPAIRS.slice(2).map((r) => <button key={r.action} disabled={!Number.isFinite(tolerance) || tolerance < 0.000001 || tolerance > 10} title={r.hint} onClick={() => void repair(r.action, r.label)}>{r.label}</button>)}
+      {REPAIRS.slice(3).map((r) => <button key={r.action} disabled={!Number.isFinite(tolerance) || tolerance < 0.000001 || tolerance > 10} title={r.hint} onClick={() => void repair(r.action, r.label)}>{r.label}</button>)}
     </fieldset>
     {message?.nodeId === node.id && message.modelId === modelId && <p role="status">{message.text}</p>}
     <p className="mut">Repairs are undoable working copies. The original disk file is unchanged; source downloads use the working copy.</p>
@@ -95,8 +97,9 @@ export default function MeshTools({ node, info, error }: { node: StudioNode; inf
 export function MeshProperties({ node, info, error, updating = false }: { node: StudioNode; info?: ModelInfo; error: string; updating?: boolean }) {
   if (!node.data.params.model_id) return <p className="mut">Open a model to inspect it.</p>
   const scale = Number(node.data.params.scale ?? 1)
+  const allowed = node.data.params.allow_damaged === true
   const rows: [string, string][] = info ? [
-    ['Solid output', info.valid ? 'eligible (after node size checks)' : 'blocked'],
+    ['Solid output', info.valid ? 'eligible (after node size checks)' : allowed ? 'allowed with risk (after node size checks)' : 'blocked'],
     ['Watertight', info.watertight ? 'yes' : 'no'],
     ['Degenerate faces', String(info.degenerate)],
     ['Duplicate faces', String(info.duplicate_faces)],
@@ -121,7 +124,7 @@ export function MeshProperties({ node, info, error, updating = false }: { node: 
     {error && <p className="err" role="alert">{error}</p>}
     {!info && !error && <p>Inspecting mesh…</p>}
     {updating && info && <p className="mut">Updating mesh information; previous statistics shown.</p>}
-    {info && !updating && <p className={info.valid ? 'mut' : 'err'}>{info.valid ? 'Solid checks passed.' : 'Defects found. Solid output is blocked until repaired.'}</p>}
+    {info && !updating && <p className={info.valid ? 'mut' : 'err'}>{info.valid ? 'Solid checks passed.' : allowed ? 'Defects found. Damaged output is allowed but may fail processing or produce invalid results.' : 'Defects found. Solid output is blocked until repaired.'}</p>}
     {table(rows)}
     <details className="mesh-details"><summary>File and topology details</summary>{table(details)}<p className="mut">{info?.checks}</p></details>
   </section>

@@ -7,6 +7,7 @@
 | `scale` | Scale (x) | float | `1.0` | 0.001 to 1000.0 |
 | `layer_height_mm` | Layer height (mm) | float | `0.2` | 0.05 to 0.6 |
 | `margin_mm` | Existing border width (mm) | float | `0.0` | 0.0 to 500.0 |
+| `allow_damaged` | Allow damaged mesh (unsafe) | bool | `false` | true \| false |
 
 ### Image (`source`)
 
@@ -441,6 +442,17 @@
 |---|---|---|---|---|
 | `keep` | Fragments to keep per tile | int | `1.0` | 1.0 to 20.0 |
 | `only_floating` | Only remove floating fragments | bool | `false` | true \| false |
+
+### Transform 3D (`transform_3d`)
+
+| Parameter | Label | Type | Default | Range or choices |
+|---|---|---|---|---|
+| `scale_x` | Scale X (x) | float | `1.0` | 0.001 to 1000.0 |
+| `scale_y` | Scale Y (x) | float | `1.0` | 0.001 to 1000.0 |
+| `scale_z` | Scale Z (x) | float | `1.0` | 0.001 to 1000.0 |
+| `rotate_x` | Rotate X (deg) | float | `0.0` | -360.0 to 360.0 |
+| `rotate_y` | Rotate Y (deg) | float | `0.0` | -360.0 to 360.0 |
+| `rotate_z` | Rotate Z (deg) | float | `0.0` | -360.0 to 360.0 |
 
 ### Bridges (`bridges`)
 

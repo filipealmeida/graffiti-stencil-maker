@@ -521,8 +521,11 @@ on the build plate. **Layer height** supplies the downstream printing metadata w
 If the model already has a solid border, set **Existing border width** in scaled millimetres to place
 mounting pads or registration holes there. This describes existing material; it does not add a frame.
 The maximum source file size is 100 MB. Parseable meshes with defects can be loaded for inspection,
-but their **solid output is blocked** until the topology and volume checks pass. Malformed files or
-non-finite coordinates are still rejected, with the reason logged in the console.
+but their **solid output is blocked** until the topology and volume checks pass. To try post-processing
+an unrepaired model, explicitly enable **Allow damaged mesh (unsafe)** on the 3D import node. This does
+not repair it: operations may fail or produce invalid output, so inspect and repair exports before
+printing. Replacing the model turns the option off. Malformed files or non-finite coordinates are
+still rejected, with the reason logged in the console.
 
 **Repair tools** appear above the parameters, so statistics do not push actions down the panel.
 In the workbench, controls stay on the left and a collapsible **Object information** panel on the right
@@ -542,6 +545,9 @@ Repairs are separate, explicit buttons:
 
 - **Remove degenerate and duplicate faces:** removes zero-area faces, redundant duplicates and opposing
   coincident pairs without moving vertices. Identical vertex coordinates are already indexed together.
+- **Stitch collinear boundary edges:** splits exactly overlapping boundary edges at existing vertices
+  without moving the surface. Remove degenerate and duplicate faces first; this can fix T-junctions
+  left by removing zero-area faces.
 - **Fix winding:** orients neighboring faces consistently and reverses the whole mesh if its signed volume
   is negative. Non-manifold or non-orientable surfaces require other repairs first.
 - **Weld nearby vertices:** merges vertices within the chosen tolerance; this can change dimensions and
@@ -549,7 +555,7 @@ Repairs are separate, explicit buttons:
 - **Fill planar holes:** triangulates simple, unbranched boundary loops of up to 2,048 vertices. It refuses
   non-planar loops outside the tolerance and may close intentional openings. Fix winding first.
 
-The last two tools change geometry; tolerances are in **source millimetres**, before Scale. Each repair
+Welding and filling change geometry; tolerances are in **source millimetres**, before Scale. Each repair
 recalculates the statistics, logs its outcome and creates an undoable working copy. Original disk files
 are never modified. Save projects to preserve the current working mesh, including unfinished repairs.
 

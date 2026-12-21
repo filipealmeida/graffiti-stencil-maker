@@ -74,6 +74,7 @@ export function badgesFor(type: string, params: Record<string, unknown>, info: I
   if (Array.isArray(info?.meta?.roll_up?.tiles))
     for (const tile of info.meta.roll_up.tiles) warnings(tile?.report?.warnings)
   if (s) {
+    if (s.import_checks_passed === false) out.push({ level: 'error', text: 'imported mesh failed solid checks' })
     if (n(s.islands_remaining) > 0) out.push({ level: 'error', text: `${n(s.islands_remaining)} island${n(s.islands_remaining) > 1 ? 's' : ''} remain` })
     if (s.watertight === false) out.push({ level: 'error', text: 'mesh is not watertight' })
     if (n(s.overhang_area_mm2) > 0.5) out.push({ level: 'warn', text: `overhang ${n(s.overhang_area_mm2).toFixed(0)} mm²` })

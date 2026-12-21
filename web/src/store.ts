@@ -17,6 +17,7 @@ export interface StudioData extends Record<string, unknown> {
   title?: string
 }
 export type StudioNode = Node<StudioData, 'studio'>
+export interface TemplateInput { nodeId: string; output: string }
 
 export const STORE_KEY = 'studio.graph.v1'
 /** Left edge and width of the column new nodes of a stage are placed in. */
@@ -117,14 +118,14 @@ interface State {
   duplicate: (id?: string) => void
   removeEdge: (id: string) => void
   load: (nodes: StudioNode[], edges: Edge[]) => void
-  starter: (imageId: string, title: string) => void
-  colourStarter: (imageId: string, title: string) => void
-  vectorStarter: (imageId: string, title: string) => void
-  collageStarter: (imageId: string, title: string) => void
-  colourSetStarter: (imageId: string, title: string) => void
-  tiledStarter: (imageId: string, title: string) => void
-  tilesFirstStarter: (imageId: string, title: string) => void
-  cutSheetStarter: (imageId: string, title: string) => void
+  starter: (imageId: string, title: string, input?: TemplateInput) => void
+  colourStarter: (imageId: string, title: string, input?: TemplateInput) => void
+  vectorStarter: (imageId: string, title: string, input?: TemplateInput) => void
+  collageStarter: (imageId: string, title: string, input?: TemplateInput) => void
+  colourSetStarter: (imageId: string, title: string, input?: TemplateInput) => void
+  tiledStarter: (imageId: string, title: string, input?: TemplateInput) => void
+  tilesFirstStarter: (imageId: string, title: string, input?: TemplateInput) => void
+  cutSheetStarter: (imageId: string, title: string, input?: TemplateInput) => void
   graph: () => GraphJson
   setRuns: (r: Record<string, NodeRun>, busy: boolean, error?: string | null) => void
   canUndo: boolean
@@ -281,36 +282,33 @@ export const useStudio = create<State>((set, get) => ({
     set({ nodes: filled, edges: m.edges, runs: {}, selected: null })
     logAction(`Loaded graph: ${filled.length} node(s), ${m.edges.length} connection(s)`)
   },
-  starter: (imageId, title) => {
+  starter: (imageId, title, input) => {
     const { addNode, connect } = get()
-    set({ nodes: [], edges: [], runs: {}, selected: null })
-    const src = addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
+    const src = beginTemplate(imageId, title, input)
     const thr = addNode('threshold', {}, { x: 420, y: 60 })
     const st = addNode('stencil', {}, { x: stageColumn('stencil').x + 30, y: 60 })
-    connect({ source: src, sourceHandle: 'image', target: thr, targetHandle: 'image' })
+    connect({ source: src.nodeId, sourceHandle: src.output, target: thr, targetHandle: 'image' })
     const br = addNode('bridges', {}, { x: stageColumn('post').x + 30, y: 60 })
     connect({ source: thr, sourceHandle: 'mask', target: st, targetHandle: 'mask' })
     connect({ source: st, sourceHandle: 'solid', target: br, targetHandle: 'body' })
     set({ selected: st })
   },
-  colourStarter: (imageId, title) => {
+  colourStarter: (imageId, title, input) => {
     const { addNode, connect } = get()
-    set({ nodes: [], edges: [], runs: {}, selected: null })
-    const src = addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
+    const src = beginTemplate(imageId, title, input)
     const regions = addNode('colour_regions', {}, { x: 380, y: 60 })
     const tp = addNode('vector_tone_patterns', { polarity: 'retained material' }, { x: 720, y: 60 })
     const st = addNode('vector_stencil', { margin_mm: 8, layer_height_mm: 0.2 }, { x: stageColumn('stencil').x + 30, y: 60 })
-    connect({ source: src, sourceHandle: 'image', target: regions, targetHandle: 'image' })
+    connect({ source: src.nodeId, sourceHandle: src.output, target: regions, targetHandle: 'image' })
     connect({ source: regions, sourceHandle: 'regions', target: tp, targetHandle: 'regions' })
     const br = addNode('bridges', { raised_bridges: true, z_bridging: 'easy' }, { x: stageColumn('post').x + 30, y: 60 })
     connect({ source: tp, sourceHandle: 'shapes', target: st, targetHandle: 'shapes' })
     connect({ source: st, sourceHandle: 'solid', target: br, targetHandle: 'body' })
     set({ selected: tp, bench: tp })
   },
-  colourSetStarter: (imageId, title) => {
+  colourSetStarter: (imageId, title, input) => {
     const { addNode, connect } = get()
-    set({ nodes: [], edges: [], runs: {}, selected: null })
-    const src = addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
+    const src = beginTemplate(imageId, title, input)
     const split = addNode('split_colours', { colours: 2 }, { x: 400, y: 60 })
     const sp = stageColumn('stencil')
     const plate = { width_mm: 100, margin_mm: 10 }
@@ -321,7 +319,7 @@ export const useStudio = create<State>((set, get) => ({
     const ba = addNode('bridges', bridge, { x: px, y: 60 }, 'Bridges 1')
     const bb = addNode('bridges', bridge, { x: px, y: 300 }, 'Bridges 2')
     const set_ = addNode('colour_set', {}, { x: px + 300, y: 180 })
-    connect({ source: src, sourceHandle: 'image', target: split, targetHandle: 'image' })
+    connect({ source: src.nodeId, sourceHandle: src.output, target: split, targetHandle: 'image' })
     connect({ source: split, sourceHandle: 'colour_1', target: a, targetHandle: 'mask' })
     connect({ source: split, sourceHandle: 'colour_2', target: b, targetHandle: 'mask' })
     connect({ source: a, sourceHandle: 'solid', target: ba, targetHandle: 'body' })
@@ -330,10 +328,9 @@ export const useStudio = create<State>((set, get) => ({
     connect({ source: bb, sourceHandle: 'solid', target: set_, targetHandle: 'colour_2' })
     set({ selected: set_ })
   },
-  tiledStarter: (imageId, title) => {
+  tiledStarter: (imageId, title, input) => {
     const { addNode, connect } = get()
-    set({ nodes: [], edges: [], runs: {}, selected: null })
-    const src = addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
+    const src = beginTemplate(imageId, title, input)
     const thr = addNode('threshold', {}, { x: 420, y: 60 })
     const st = addNode('stencil', { width_mm: 400, margin_mm: 12, thickness_mm: 6 }, { x: stageColumn('stencil').x + 30, y: 60 })
     const px = stageColumn('post').x + 30
@@ -341,7 +338,7 @@ export const useStudio = create<State>((set, get) => ({
     const br = addNode('bridges', {}, { x: px, y: 300 })
     const pads = addNode('pads', {}, { x: px, y: 540 })
     const hw = addNode('hardware', {}, { x: px, y: 780 })
-    connect({ source: src, sourceHandle: 'image', target: thr, targetHandle: 'image' })
+    connect({ source: src.nodeId, sourceHandle: src.output, target: thr, targetHandle: 'image' })
     connect({ source: thr, sourceHandle: 'mask', target: st, targetHandle: 'mask' })
     connect({ source: st, sourceHandle: 'solid', target: tiles, targetHandle: 'solid' })
     connect({ source: tiles, sourceHandle: 'parts', target: br, targetHandle: 'body' })
@@ -349,10 +346,9 @@ export const useStudio = create<State>((set, get) => ({
     connect({ source: pads, sourceHandle: 'parts', target: hw, targetHandle: 'parts' })
     set({ selected: tiles })
   },
-  tilesFirstStarter: (imageId, title) => {
+  tilesFirstStarter: (imageId, title, input) => {
     const { addNode, connect } = get()
-    set({ nodes: [], edges: [], runs: {}, selected: null })
-    const src = addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
+    const src = beginTemplate(imageId, title, input)
     const thr = addNode('threshold', {}, { x: 400, y: 60 })
     const lay = addNode('tile_layout', { width_mm: 400, margin_mm: 12, max_x: 200, max_y: 200 }, { x: stageColumn('stencil').x + 30, y: 60 })
     const st = addNode('stencil', { thickness_mm: 6 }, { x: stageColumn('stencil').x + 30, y: 360 })
@@ -360,7 +356,7 @@ export const useStudio = create<State>((set, get) => ({
     const br = addNode('bridges', {}, { x: px, y: 60 })
     const pads = addNode('pads', {}, { x: px, y: 300 })
     const hw = addNode('hardware', {}, { x: px, y: 540 })
-    connect({ source: src, sourceHandle: 'image', target: thr, targetHandle: 'image' })
+    connect({ source: src.nodeId, sourceHandle: src.output, target: thr, targetHandle: 'image' })
     connect({ source: thr, sourceHandle: 'mask', target: lay, targetHandle: 'mask' })
     connect({ source: thr, sourceHandle: 'mask', target: st, targetHandle: 'mask' })
     connect({ source: lay, sourceHandle: 'tiles', target: st, targetHandle: 'tiles' })
@@ -369,45 +365,42 @@ export const useStudio = create<State>((set, get) => ({
     connect({ source: pads, sourceHandle: 'parts', target: hw, targetHandle: 'parts' })
     set({ selected: lay })
   },
-  cutSheetStarter: (imageId, title) => {
+  cutSheetStarter: (imageId, title, input) => {
     const { addNode, connect } = get()
-    set({ nodes: [], edges: [], runs: {}, selected: null })
-    const src = addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
+    const src = beginTemplate(imageId, title, input)
     const thr = addNode('threshold', {}, { x: 400, y: 60 })
     const tr = addNode('trace', {}, { x: 700, y: 60 })
     const lay = addNode('tile_layout', { width_mm: 400, margin_mm: 12, max_x: 200, max_y: 200, connector: 'none' }, { x: stageColumn('stencil').x + 30, y: 60 })
     const cut = addNode('cut_sheet', { sheet_w: 600, sheet_h: 600 }, { x: stageColumn('post').x + 30, y: 60 })
-    connect({ source: src, sourceHandle: 'image', target: thr, targetHandle: 'image' })
+    connect({ source: src.nodeId, sourceHandle: src.output, target: thr, targetHandle: 'image' })
     connect({ source: thr, sourceHandle: 'mask', target: tr, targetHandle: 'mask' })
     connect({ source: tr, sourceHandle: 'shapes', target: lay, targetHandle: 'shapes' })
     connect({ source: lay, sourceHandle: 'tiles', target: cut, targetHandle: 'tiles' })
     set({ selected: cut })
   },
-  collageStarter: (imageId, title) => {
+  collageStarter: (imageId, title, input) => {
     const { addNode, connect } = get()
-    set({ nodes: [], edges: [], runs: {}, selected: null })
-    const src = addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
+    const src = beginTemplate(imageId, title, input)
     const place = addNode('place', { move_x: 40, move_y: 40, scale_w_pct: 60, scale_h_pct: 60 }, { x: 330, y: 330 })
     const col = addNode('canvas', {}, { x: 640, y: 60 })
     const thr = addNode('threshold', {}, { x: 900, y: 60 })
     const st = addNode('stencil', {}, { x: stageColumn('stencil').x + 30, y: 60 })
     const br = addNode('bridges', {}, { x: stageColumn('post').x + 30, y: 60 })
-    connect({ source: src, sourceHandle: 'image', target: col, targetHandle: 'layer_1' })
-    connect({ source: src, sourceHandle: 'image', target: place, targetHandle: 'item' })
+    connect({ source: src.nodeId, sourceHandle: src.output, target: col, targetHandle: 'layer_1' })
+    connect({ source: src.nodeId, sourceHandle: src.output, target: place, targetHandle: 'item' })
     connect({ source: place, sourceHandle: 'layer', target: col, targetHandle: 'layer_2' })
     connect({ source: col, sourceHandle: 'image', target: thr, targetHandle: 'image' })
     connect({ source: thr, sourceHandle: 'mask', target: st, targetHandle: 'mask' })
     connect({ source: st, sourceHandle: 'solid', target: br, targetHandle: 'body' })
     set({ selected: col })
   },
-  vectorStarter: (imageId, title) => {
+  vectorStarter: (imageId, title, input) => {
     const { addNode, connect } = get()
-    set({ nodes: [], edges: [], runs: {}, selected: null })
-    const src = addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
+    const src = beginTemplate(imageId, title, input)
     const thr = addNode('threshold', {}, { x: 400, y: 60 })
     const tr = addNode('trace', {}, { x: 760, y: 60 })
     const st = addNode('vector_stencil', {}, { x: stageColumn('stencil').x + 30, y: 60 })
-    connect({ source: src, sourceHandle: 'image', target: thr, targetHandle: 'image' })
+    connect({ source: src.nodeId, sourceHandle: src.output, target: thr, targetHandle: 'image' })
     connect({ source: thr, sourceHandle: 'mask', target: tr, targetHandle: 'mask' })
     const br = addNode('bridges', {}, { x: stageColumn('post').x + 30, y: 60 })
     connect({ source: tr, sourceHandle: 'shapes', target: st, targetHandle: 'shapes' })
@@ -420,6 +413,40 @@ export const useStudio = create<State>((set, get) => ({
   }),
   setRuns: (runs, busy, error = null) => set({ runs, busy, error }),
 }))
+
+function beginTemplate(imageId: string, title: string, input?: TemplateInput): TemplateInput {
+  const state = useStudio.getState()
+  if (!input) {
+    useStudio.setState({ nodes: [], edges: [], runs: {}, selected: null, bench: null })
+    const nodeId = useStudio.getState().addNode('source', { image_id: imageId }, { x: 40, y: 60 }, title)
+    return { nodeId, output: 'image' }
+  }
+
+  const node = state.nodes.find((n) => n.id === input.nodeId)
+  const output = node && state.types[node.data.type]?.outputs.find((o) => o.name === input.output)
+  if (!node || output?.type !== 'image')
+    throw new Error('The selected node does not have an image output.')
+
+  const keep = new Set([input.nodeId])
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const edge of state.edges) {
+      if (keep.has(edge.target) && !keep.has(edge.source)) {
+        keep.add(edge.source)
+        changed = true
+      }
+    }
+  }
+  useStudio.setState({
+    nodes: state.nodes.filter((n) => keep.has(n.id)).map((n) => ({ ...n, selected: false })),
+    edges: state.edges.filter((e) => keep.has(e.source) && keep.has(e.target)),
+    runs: Object.fromEntries(Object.entries(state.runs).filter(([id]) => keep.has(id))),
+    selected: null,
+    bench: state.bench && keep.has(state.bench) ? state.bench : null,
+  })
+  return input
+}
 
 export function logAction(msg: string, node = '', level: LogLine['level'] = 'debug') {
   useStudio.getState().addLogs([{

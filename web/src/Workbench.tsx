@@ -230,7 +230,7 @@ export default function Workbench() {
       phaseAfterDrag(value('angle'), value('phase_x_mm'), value('phase_y_mm'), dx, dy)))
   }
   const actions = <>
-    <NodeActions id={node.id} download={isModel && model.snapshot?.info.valid !== true ? null : downloadFor(cur?.kind as Kind, cur?.key, cur?.out, Object.keys(info?.files ?? {}).length)} />
+    <NodeActions id={node.id} download={isModel && model.snapshot?.info.valid !== true && node.data.params.allow_damaged !== true ? null : downloadFor(cur?.kind as Kind, cur?.key, cur?.out, Object.keys(info?.files ?? {}).length)} />
     {t.id === 'source' && <SourceActions id={node.id} imageId={String(node.data.params.image_id)} title={node.data.title} />}
     {isModel && <SourceActions id={node.id} imageId={String(node.data.params.model_id ?? '')} title={node.data.title} model />}
   </>

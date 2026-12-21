@@ -368,7 +368,7 @@ fn bridge_solid(s: &Solid, p: &P) -> Result<Outputs, String> {
     stats["dropped_specks"] = json!(dropped);
     stats["triangles"] = json!(m.t.len());
     stats["stl_bytes"] = json!(stl.len());
-    stats["watertight"] = json!(true);
+    stats["watertight"] = json!(m.is_watertight());
     let mut contact_stats = contact_report(&contacts, bp.min_contact_mm, bp.per_island);
     let mut warnings = warning(after.saturating_sub(1), dropped);
     if before > 1 {

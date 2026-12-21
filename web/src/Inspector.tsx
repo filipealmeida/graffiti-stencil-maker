@@ -62,7 +62,7 @@ export default function Inspector() {
   const fileInput = t.id === 'source'
   const isModel = t.id === 'mesh_import'
   const actions = <>
-    <NodeActions id={node.id} preview download={isModel && model.snapshot?.info.valid !== true ? null : downloadFor(cur?.type, key, cur?.name, Object.keys(info?.files ?? {}).length)} />
+    <NodeActions id={node.id} preview download={isModel && model.snapshot?.info.valid !== true && node.data.params.allow_damaged !== true ? null : downloadFor(cur?.type, key, cur?.name, Object.keys(info?.files ?? {}).length)} />
     {fileInput && <><p className="mut">Image: {String(node.data.title ?? node.data.params.image_id)}</p><SourceActions id={node.id} imageId={String(node.data.params.image_id)} title={node.data.title} /></>}
     {isModel && <><p className="mut">Model: {node.data.title || 'none loaded'}</p><SourceActions id={node.id} imageId={String(node.data.params.model_id ?? '')} title={node.data.title} model /></>}
   </>
