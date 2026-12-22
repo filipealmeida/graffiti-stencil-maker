@@ -1,8 +1,11 @@
 {
   "name": "stencil-studio",
   "private": true,
-  "version": "4.2.0",
+  "version": "4.3.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

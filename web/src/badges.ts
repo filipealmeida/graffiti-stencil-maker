@@ -95,7 +95,10 @@ export function badgesFor(type: string, params: Record<string, unknown>, info: I
     const fr = info.meta?.fragments
     if (n(fr?.pieces_removed) > 0) out.push({ level: 'info', text: `${n(fr.pieces_removed)} fragment${n(fr.pieces_removed) > 1 ? 's' : ''} removed from ${n(fr.tiles_cleaned)} tile${n(fr.tiles_cleaned) > 1 ? 's' : ''} (${n(fr.volume_removed_mm3).toFixed(0)} mm³)` })
     if (n(fr?.islands_left) > 0) out.push({ level: 'warn', text: `${n(fr.islands_left)} island${n(fr.islands_left) > 1 ? 's' : ''} remain in ${n(fr.tiles_with_islands)} tile${n(fr.tiles_with_islands) > 1 ? 's' : ''}: join them with Bridges` })
-    if ((type === 'tiles' || type === 'stencil' || type === 'vector_stencil') && n(t?.loose_pieces) > 0) out.push({ level: 'warn', text: `${n(t.loose_pieces)} ${n(t.loose_pieces) > 1 ? 'pieces' : 'piece'} loose in ${n(t.loose_tiles)} ${n(t.loose_tiles) > 1 ? 'tiles' : 'tile'}: join them with Bridges or drop them with Remove fragments` })
+    if ((type === 'tiles' || type === 'stencil' || type === 'vector_stencil') && n(t?.loose_pieces) > 0) out.push({ level: 'warn', text: `${n(t.loose_pieces)} ${n(t.loose_pieces) > 1 ? 'pieces' : 'piece'} loose in ${n(t.loose_tiles)} ${n(t.loose_tiles) > 1 ? 'tiles' : 'tile'}: ${t?.mode === '3D object' ? 'inspect the separate pieces before printing' : 'join them with Bridges or drop them with Remove fragments'}` })
+    if (t?.mode === '3D object' && n(t.positions_without_room) > 0) out.push({ level: 'warn', text: `${n(t.positions_without_room)} occupied connector search areas have no suitable pocket: inspect the cut faces` })
+    if (t?.mode === '3D object' && n(t.unconnected_seams) > 0) out.push({ level: 'warn', text: `${n(t.unconnected_seams)} cut ${n(t.unconnected_seams) === 1 ? 'face has' : 'faces have'} no connector: inspect assembly or change the split` })
+    if (t?.mode === '3D object' && n(t.thin_wall_holes) > 0) out.push({ level: 'warn', text: `${n(t.thin_wall_holes)} connector pockets have reduced wall thickness` })
     if (n(t?.reinforced_seams) > 0) out.push({ level: 'info', text: `${n(t.reinforced_seams)} seams reinforced` })
     for (const f of t?.fallback_tiles ?? []) out.push({ level: 'info', text: `${f.tile}: ${f.note}` })
     if (n(t?.dropped_specks) > 0) out.push({ level: 'warn', text: `${n(t.dropped_specks)} tiny pieces dropped` })

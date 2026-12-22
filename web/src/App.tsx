@@ -49,7 +49,9 @@ import useProjectAutosave, { readAutosave } from './useProjectAutosave'
 import Tooltip from './Tooltip'
 import messages from './messages'
 import useProjectIO from './useProjectIO'
+import type { FirstRunGoal } from './useProjectIO'
 import CatalogueLabel from './CatalogueLabel'
+import ExportPanel from './ExportPanel'
 
 const nodeTypes = { studio: StudioNodeView };
 const edgeTypes = { default: StudioEdge };
@@ -104,8 +106,10 @@ function Canvas() {
   const setPname = s.setPname;
   const [pmenu, setPmenu] = useState(false);
   const dirty = s.nodes.length > 0 && s.savedSig !== signature(s);
-  const [menu, setMenu] = useState<Stage | "templates" | "all" | null>(null);
+  const [menu, setMenu] = useState<Stage | "templates" | "all" | "view" | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [firstRunGoal, setFirstRunGoal] = useState<FirstRunGoal>('vector');
   // Wait for measurement, then centre the graph without making its labels too small.
   const fit = useCallback(() => {
     setTimeout(
@@ -113,7 +117,7 @@ function Canvas() {
       200,
     );
   }, [rf]);
-  const { openProject: open, addFile } = useProjectIO(fit)
+  const { openProject: open, addFile } = useProjectIO(fit, firstRunGoal)
   // The pan limit follows the graph. A fixed box smaller than the fitted view made React Flow snap the view
   // (nodes slid out of sight) on the first pan after "fit view".
   const extent = useMemo<[[number, number], [number, number]]>(() => {
@@ -130,6 +134,7 @@ function Canvas() {
   const bar = useRef<HTMLDivElement>(null);
   const allButton = useRef<HTMLButtonElement>(null);
   const tpl = useRef<HTMLDivElement>(null);
+  const viewMenu = useRef<HTMLDivElement>(null);
   const pm = useRef<HTMLDivElement>(null);
   const sliding = useRef(false);
   const imageOutputs = s.nodes.flatMap((node) =>
@@ -163,7 +168,8 @@ function Canvas() {
     const away = (e: MouseEvent) => {
       if (
         !bar.current?.contains(e.target as Node) &&
-        !tpl.current?.contains(e.target as Node)
+        !tpl.current?.contains(e.target as Node) &&
+        !viewMenu.current?.contains(e.target as Node)
       )
         setMenu(null);
       if (!pm.current?.contains(e.target as Node)) setPmenu(false);
@@ -348,42 +354,42 @@ function Canvas() {
   const templates = [
     [
       "Simple",
-      "image → threshold → stencil. The quickest route to an STL.",
+      "A single bridged 3D stencil plate, ready to size and download.",
       s.starter,
     ],
     [
       "Colour regions",
-      "image → vector colour regions → physical tone patterns → vector stencil. Edit colours directly on the artwork.",
+      "Edit physical tone patterns for colour regions directly on the artwork.",
       s.colourStarter,
     ],
     [
       "Vector",
-      "image → threshold → trace → vector stencil. Smooth curves instead of pixels.",
+      "Create smooth, editable curves for crisp logos and artwork.",
       s.vectorStarter,
     ],
     [
       "Collage",
-      "image placed twice on one canvas (Place moves and scales the second) → threshold → stencil → bridges. Replace the copies with your own pictures, text or outlines.",
+      "Compose and scale image layers before turning them into a stencil.",
       s.collageStarter,
     ],
     [
       "Multi-colour pack",
-      "image → split colours → one stencil per colour → colour set. Layers with registration holes and pins, as one ZIP.",
+      "Make separate registered stencil plates and alignment pins in one ZIP.",
       s.colourSetStarter,
     ],
     [
       "Tiles, pads & screws",
-      "image → threshold → stencil → split volume → pads & holes → screws. A big stencil in printable tiles, with mounting pads and joiner plates.",
+      "Split a large stencil into printable tiles with joiners and mounting hardware.",
       s.tiledStarter,
     ],
     [
       "Tiles first",
-      "image → threshold → tile plan → stencil (per tile) → pads & holes → screws. Cut into tiles before bridging, so every tile is island-free by itself.",
+      "Plan tile boundaries first so each printable tile can be bridged on its own.",
       s.tilesFirstStarter,
     ],
     [
       "Cut sheet",
-      "image → threshold → trace → tile plan → cut sheet. Flat parts for a laser or CNC router, bridged and laid out on sheets as SVG and DXF.",
+      "Create flat, bridged parts and packed SVG/DXF sheets for laser or CNC cutting.",
       s.cutSheetStarter,
     ],
   ] as const;
@@ -641,25 +647,40 @@ function Canvas() {
           {rep.errors > 0 && <span className="tb-badge err" aria-hidden="true">{rep.errors}</span>}
           {rep.warnings > 0 && <span className="tb-badge warn" aria-hidden="true">{rep.warnings}</span>}
         </button></Tooltip>
-        <Tooltip content={messages.toolbar.performance}><button
-          className={s.perfOpen ? "on" : ""}
-          onClick={() => s.setPerf(!s.perfOpen)}
-          aria-label="Perf"
-        >
-          <Icon name="perf" />
-        </button></Tooltip>
-        <Tooltip content={messages.toolbar.console}><button
-          className={s.consoleOpen ? "on" : ""}
-          onClick={() => s.setConsole(!s.consoleOpen)}
-          aria-label={`Console${s.hasLogError ? " ⚠" : ""}`}
-        >
-          <Icon name="console" />
-          {s.hasLogError && <span className="tb-badge err" aria-hidden="true">!</span>}
-        </button></Tooltip>
+        <Tooltip content="Download the final printable output and review its readiness">
+          <button className="btn primary export-trigger" onClick={() => {
+            setMenu(null)
+            setPmenu(false)
+            setExportOpen(true)
+          }}>Export</button>
+        </Tooltip>
+        <div className="pal" ref={viewMenu}>
+          <button
+            className={menu === 'view' ? 'on' : ''}
+            aria-haspopup="menu"
+            aria-expanded={menu === 'view'}
+            onClick={() => { setPmenu(false); setMenu(menu === 'view' ? null : 'view') }}
+          >View ▾</button>
+          {menu === 'view' && <div className="menu view-menu" role="menu" aria-label="View panels">
+            <button role="menuitemcheckbox" aria-checked={s.perfOpen} onClick={() => s.setPerf(!s.perfOpen)}>
+              Performance panel {s.perfOpen ? '✓' : ''}
+            </button>
+            <button role="menuitemcheckbox" aria-checked={s.consoleOpen} onClick={() => s.setConsole(!s.consoleOpen)}>
+              Console {s.hasLogError ? '⚠ ' : ''}{s.consoleOpen ? '✓' : ''}
+            </button>
+          </div>}
+        </div>
       </header>
       {cmdOpen && (
         <CommandPalette actions={cmdActions} onClose={() => setCmdOpen(false)} />
       )}
+      {exportOpen && <ExportPanel
+        onClose={() => setExportOpen(false)}
+        onReview={() => {
+          setExportOpen(false)
+          s.setReport(true)
+        }}
+      />}
       <main>
         <div className="canvas">
           {s.perfOpen && <Perf />}
@@ -706,13 +727,38 @@ function Canvas() {
             <div className="hint">
               <div className="empty-card">
                 <h2>Make a stencil</h2>
-                <p>Drop a picture (png, jpg, bmp, svg) or a 3D model (stl, obj) here.</p>
+                <p>Choose a starting point for your image, or drop an image or 3D model here.</p>
+                <fieldset className="workflow-choice">
+                  <legend>What are you making?</legend>
+                  <div className="workflow-options">
+                    <label>
+                      <input type="radio" name="first-run-goal" value="vector" checked={firstRunGoal === 'vector'} onChange={() => setFirstRunGoal('vector')} />
+                      <span><b>Smooth vector</b><small>Curves for crisp logos and artwork</small></span>
+                    </label>
+                    <label>
+                      <input type="radio" name="first-run-goal" value="quick" checked={firstRunGoal === 'quick'} onChange={() => setFirstRunGoal('quick')} />
+                      <span><b>Quick STL</b><small>A simple, bridged stencil plate</small></span>
+                    </label>
+                    <label>
+                      <input type="radio" name="first-run-goal" value="colour" checked={firstRunGoal === 'colour'} onChange={() => setFirstRunGoal('colour')} />
+                      <span><b>Layered colours</b><small>Registered plates and pins</small></span>
+                    </label>
+                    <label>
+                      <input type="radio" name="first-run-goal" value="tiles" checked={firstRunGoal === 'tiles'} onChange={() => setFirstRunGoal('tiles')} />
+                      <span><b>Large design</b><small>Printable tiles and mounting parts</small></span>
+                    </label>
+                    <label>
+                      <input type="radio" name="first-run-goal" value="cut-sheet" checked={firstRunGoal === 'cut-sheet'} onChange={() => setFirstRunGoal('cut-sheet')} />
+                      <span><b>Laser / CNC</b><small>Flat parts on SVG/DXF sheets</small></span>
+                    </label>
+                  </div>
+                </fieldset>
                 <label className="btn primary">
                   Open image…
                   <input type="file" accept=".png,.jpg,.jpeg,.bmp,.svg" hidden aria-label="Choose an image" onChange={(e) => e.target.files?.[0] && addFile(e.target.files[0])} />
                 </label>
                 <button onClick={() => document.getElementById("open-project")?.click()}>Open a project…</button>
-                <p className="mut">Start from a template after the image is in: tiles, colours, vector.</p>
+                <p className="mut">Your selection builds a starting graph. Change it anytime from Templates; more workflows are available there.</p>
               </div>
             </div>
           )}

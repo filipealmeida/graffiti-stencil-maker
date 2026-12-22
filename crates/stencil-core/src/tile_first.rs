@@ -962,6 +962,8 @@ fn build_tile(
             mesh,
             origin: [(if p.flip { l.width - x1 } else { x0 }) + lo_x, y0 + lo_y],
             size: [tw - lo_x - hi_x, th - lo_y - hi_y],
+            origin_z: 0.0,
+            size_z: top,
         },
         islands: out.stats.islands_found,
         bridges: out.stats.bridge_pixels,

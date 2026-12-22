@@ -16,6 +16,14 @@ import { ancestorsOf, plan, splitPlan } from '../src/plan'
 import { assignColour, mergeColours, parseColourMap, phaseAfterDrag, type ColourRegionsInfo } from '../src/colourRegions'
 import RegionView from '../src/RegionView'
 import { backendUrl, chatMessages, customWorkflow, imageSettings, imageSourceGraph, parseWorkflow } from '../src/aiImage'
+import { hintFor } from '../src/findingAdvice'
+
+test('print readiness advice links common findings to safe next actions', () => {
+  expect(hintFor('10 pieces loose in 4 tiles')).toMatchObject({ add: 'bridges' })
+  expect(hintFor('22 islands remain')).toMatchObject({ add: 'bridges' })
+  expect(hintFor('mesh is not watertight')).toMatchObject({ hint: 'Add a Simplify mesh node or lower the smoothing.' })
+  expect(hintFor('no actionable advice available')).toBeNull()
+})
 
 test('AI image settings reject unsafe URLs and invalid generation sizes or seeds', () => {
   expect(backendUrl('http://localhost:8188/')).toBe('http://localhost:8188')

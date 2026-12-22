@@ -441,4 +441,60 @@ mod tests {
             assert!(Mesh::from_stl(bytes).unwrap().is_watertight());
         }
     }
+
+    #[test]
+    fn z_split_exports_3d_assembly_and_rejects_plate_operations() {
+        let m = Mesh::cuboid([0.0; 3], [100.0, 60.0, 90.0]);
+        let mut e = Engine::new();
+        let id = e.add_model(m.to_stl(), "stl").unwrap()["id"].clone();
+        let g = json!({
+            "nodes": [
+                {"id": "m", "type": "mesh_import", "params": {"model_id": id}},
+                {"id": "t", "type": "tiles", "params": {"split_mode": "3D object", "max_x": 60, "max_y": 100, "max_z": 50}},
+                {"id": "f", "type": "fragments", "params": {}},
+                {"id": "p", "type": "pads", "params": {}},
+                {"id": "b", "type": "bridges", "params": {}},
+                {"id": "x", "type": "transform_3d", "params": {}}
+            ],
+            "edges": [
+                {"from": ["m", "solid"], "to": ["t", "solid"]},
+                {"from": ["t", "parts"], "to": ["f", "parts"]},
+                {"from": ["t", "parts"], "to": ["p", "parts"]},
+                {"from": ["t", "parts"], "to": ["b", "body"]},
+                {"from": ["t", "parts"], "to": ["x", "body"]}
+            ]
+        });
+        let r = e.run(&g, None, &|| 0.0);
+        for id in ["m", "t", "f"] {
+            assert_eq!(r["nodes"][id]["state"], "done", "{id}: {r}");
+        }
+        for id in ["p", "b", "x"] {
+            assert!(
+                r["nodes"][id]["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Z-split"),
+                "{id}: {r}"
+            );
+        }
+        let Value::Parts(p) = e
+            .value(r["nodes"]["f"]["key"].as_str().unwrap(), "parts")
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(p.meta["plate"].is_null());
+        let parts = p.meta["volume"]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 4);
+        assert!(parts
+            .iter()
+            .all(|p| p["origin"].as_array().unwrap().len() == 3));
+        assert!(parts
+            .iter()
+            .any(|p| p["origin"][2].as_f64().unwrap() > 40.0));
+        assert!(p
+            .files
+            .iter()
+            .any(|(name, _)| name.starts_with("connector_")));
+    }
 }

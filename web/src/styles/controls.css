@@ -438,8 +438,8 @@ header > .pal .menu:not(.wide) {
   left: 12px;
   top: 12px;
   z-index: 2;
-  width: 300px;
-  max-height: 60%;
+  width: min(390px, calc(100vw - 24px));
+  max-height: min(68%, calc(100% - 24px));
   overflow: auto;
   padding: 8px 10px;
   background: #000d;
@@ -447,6 +447,52 @@ header > .pal .menu:not(.wide) {
   border-radius: 8px;
   font-size: 12px;
   line-height: 1.5;
+}
+.report-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.report-head button {
+  flex: none;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+}
+.report-summary {
+  margin: 2px 0 6px;
+  color: var(--mut);
+}
+.report-finding {
+  padding: 3px 0;
+  border-bottom: 1px solid #ffffff12;
+}
+.report-fix {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding: 2px 0 2px 18px;
+  color: var(--mut);
+}
+.report-fix button {
+  all: unset;
+  color: var(--acc);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.report-fix button:hover {
+  color: var(--fg);
+}
+.report-timing {
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.report-timing summary {
+  padding: 4px 0;
+  color: var(--mut);
+  cursor: pointer;
 }
 .report h4 {
   margin: 8px 0 2px;
@@ -482,6 +528,111 @@ header > .pal .menu:not(.wide) {
   display: flex;
   justify-content: space-between;
   gap: 8px;
+}
+.view-menu button {
+  flex-direction: row;
+  justify-content: space-between;
+  min-width: 200px;
+}
+header > .pal .menu.view-menu {
+  display: flex;
+  left: auto;
+  right: 0;
+}
+
+.export-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: #0009;
+}
+.export-panel {
+  width: min(560px, 100%);
+  max-height: min(85vh, 760px);
+  overflow: auto;
+  padding: 18px;
+  border: 1px solid var(--acc);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 20px 80px #000c;
+}
+.export-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.export-head h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.export-head p {
+  margin: 4px 0 0;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+.export-head > button {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+}
+.export-head .verdict.ready {
+  color: var(--success);
+}
+.export-head .verdict.check,
+.export-notice.warn {
+  color: var(--warn);
+}
+.export-head .verdict.blocked,
+.export-notice.blocked {
+  color: var(--err);
+}
+.export-notice {
+  margin: 12px 0 4px;
+}
+.export-review {
+  margin: 4px 0 8px;
+  color: var(--acc);
+}
+.export-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.export-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.export-list li > div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.export-list small {
+  color: var(--mut);
+}
+.export-list .btn {
+  flex: none;
+}
+.export-empty {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.export-empty p {
+  margin: 0 0 10px;
 }
 
 .presets {

@@ -4,6 +4,8 @@ import { badgesForNode, type BadgeLevel } from './badges'
 import { useStudio } from './store'
 import Tooltip from './Tooltip'
 import messages from './messages'
+import { addAfter, LEVEL_ORDER } from './Findings'
+import { hintFor } from './findingAdvice'
 
 interface Finding { id: string; label: string; level: BadgeLevel; text: string }
 
@@ -38,6 +40,7 @@ export function useReport() {
       }
     }
     timing.sort((a, b) => b.ms - a.ms)
+    findings.sort((a, b) => LEVEL_ORDER[a.level] - LEVEL_ORDER[b.level])
     return { findings, timing }
   }, [nodes, edges, runs, types])
   const has = (l: BadgeLevel) => findings.some((f) => f.level === l)
@@ -49,25 +52,55 @@ export function useReport() {
 
 export default function Report() {
   const select = useStudio((s) => s.select)
+  const setReport = useStudio((s) => s.setReport)
   const { findings, timing, verdict, computed } = useReport()
+  const errors = findings.filter((f) => f.level === 'error').length
+  const warnings = findings.filter((f) => f.level === 'warn').length
   return (
     <div className="report" role="region" aria-label="Run report">
-      <b>Print readiness: </b>
-      {computed ? <span className={`verdict ${verdict}`}>{verdict}</span> : <span className="mut">run the graph first</span>}
+      <div className="report-head">
+        <div>
+          <b>Print readiness: </b>
+          {computed ? <span className={`verdict ${verdict}`}>{verdict}</span> : <span className="mut">run the graph first</span>}
+        </div>
+        <button aria-label="Close report" onClick={() => setReport(false)}>×</button>
+      </div>
+      {(errors > 0 || warnings > 0) && (
+        <p className="report-summary">
+          {errors > 0 && `${errors} blocking ${errors === 1 ? 'issue' : 'issues'}`}
+          {errors > 0 && warnings > 0 && ' · '}
+          {warnings > 0 && `${warnings} ${warnings === 1 ? 'warning' : 'warnings'}`}
+        </p>
+      )}
       {findings.length > 0 && (
         <ul aria-label="Findings">
           {findings.map((f, i) => (
             <li key={i}>
-              <Tooltip content={messages.actions.selectNode}><button className={`badge ${f.level}`} onClick={() => select(f.id)}>
-                <span aria-hidden="true">{ICON[f.level]}</span> <b>{f.label}</b>: {f.text}
-              </button></Tooltip>
+              <div className={`report-finding ${f.level}`}>
+                <Tooltip content={messages.actions.selectNode}><button className={`badge ${f.level}`} onClick={() => select(f.id)}>
+                  <span aria-hidden="true">{ICON[f.level]}</span> <b>{f.label}</b>: {f.text}
+                </button></Tooltip>
+                {(() => {
+                  const hint = hintFor(f.text)
+                  if (!hint) return null
+                  const action = hint.add
+                  return (
+                    <div className="report-fix">
+                      <span>{hint.hint}</span>
+                      {action && <button className="text-button" onClick={() => addAfter(f.id, action)}>
+                        Add {useStudio.getState().types[action]?.label ?? 'node'}
+                      </button>}
+                    </div>
+                  )
+                })()}
+              </div>
             </li>
           ))}
         </ul>
       )}
       {timing.length > 0 && (
-        <>
-          <h4>Time per node</h4>
+        <details className="report-timing">
+          <summary>Time per node</summary>
           <ul aria-label="Timing">
             {timing.map((t) => (
               <li key={t.id}>
@@ -78,7 +111,7 @@ export default function Report() {
               </li>
             ))}
           </ul>
-        </>
+        </details>
       )}
     </div>
   )

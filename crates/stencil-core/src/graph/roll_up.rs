@@ -428,6 +428,12 @@ pub(super) fn run(_: &Engine, inputs: &HashMap<String, Value>, p: &P) -> Result<
             Ok(outputs)
         }
         Some(Value::Parts(src)) => {
+            if src.meta["volume"].is_object() {
+                return Err(
+                    "Roll-up requires flat plate tiles; it does not support Z-split 3D objects"
+                        .into(),
+                );
+            }
             let entries = src.meta["plate"]["parts"]
                 .as_array()
                 .ok_or("parts have no tile layout: connect Split volume or a tiled Stencil")?;

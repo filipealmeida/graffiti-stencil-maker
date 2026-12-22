@@ -301,8 +301,8 @@
 |---|---|---|---|---|
 | `width_mm` | Plate width (mm) | float | `100.0` | 20.0 to 2000.0 |
 | `margin_mm` | Margin (mm) | float | `8.0` | 0.0 to 500.0 |
-| `max_x` | Largest tile width (mm) | float | `150.0` | 0.0 to 2000.0 |
-| `max_y` | Largest tile height (mm) | float | `150.0` | 0.0 to 2000.0 |
+| `max_x` | Maximum X (width) (mm) | float | `150.0` | 0.0 to 2000.0 |
+| `max_y` | Maximum Y (depth) (mm) | float | `150.0` | 0.0 to 2000.0 |
 | `seam_shift` | Seam may move up to (mm) | float | `8.0` | 0.0 to 50.0 |
 | `seam_gap` | Seam clearance (mm, total) | float | `0.0` | 0.0 to 1.0 |
 | `connector` | Connector shape | choice | `"hex"` | hex \| round \| none \| hinge (slide-in) |
@@ -348,8 +348,8 @@
 
 | Parameter | Label | Type | Default | Range or choices |
 |---|---|---|---|---|
-| `max_x` | Largest tile width (mm) | float | `0.0` | 0.0 to 2000.0 |
-| `max_y` | Largest tile height (mm) | float | `0.0` | 0.0 to 2000.0 |
+| `max_x` | Maximum X (width) (mm) | float | `0.0` | 0.0 to 2000.0 |
+| `max_y` | Maximum Y (depth) (mm) | float | `0.0` | 0.0 to 2000.0 |
 | `seam_gap` | Seam clearance (mm, total) | float | `0.0` | 0.0 to 1.0 |
 | `connector` | Connector shape | choice | `"hex"` | hex \| round \| none |
 | `connector_d` | Connector diameter (mm) | choice | `"3"` | 2.5 \| 3 \| 4 \| 5 \| 6 |
@@ -384,8 +384,10 @@
 
 | Parameter | Label | Type | Default | Range or choices |
 |---|---|---|---|---|
-| `max_x` | Largest tile width (mm) | float | `200.0` | 20.0 to 2000.0 |
-| `max_y` | Largest tile height (mm) | float | `200.0` | 20.0 to 2000.0 |
+| `split_mode` | Split mode | choice | `"stencil / plate"` | stencil / plate \| 3D object |
+| `max_x` | Maximum X (width) (mm) | float | `200.0` | 20.0 to 2000.0 |
+| `max_y` | Maximum Y (depth) (mm) | float | `200.0` | 20.0 to 2000.0 |
+| `max_z` | Maximum Z (height) (mm, 0 = off) | float | `0.0` | 0.0 to 2000.0 |
 | `seam_shift` | Seam may move up to (mm) | float | `10.0` | 0.0 to 30.0 |
 | `seam_gap` | Seam clearance (mm, total) | float | `0.2` | 0.0 to 1.0 |
 | `seam_angle_deg` | Seam bevel angle (deg from vertical, 0 = straight) | float | `0.0` | 0.0 to 60.0 |
@@ -395,6 +397,7 @@
 | `hinge_clearance` | Hinge radial clearance (mm) | float | `0.25` | 0.15 to 0.5 |
 | `hinge_paint_out` | Roll with paint face outside | bool | `true` | true \| false |
 | `connector_d` | Connector diameter (mm) | choice | `"4"` | 2.5 \| 3 \| 4 \| 5 \| 6 |
+| `volume_spacing` | 3D connector target spacing (mm) | float | `30.0` | 15.0 to 100.0 |
 | `depth` | Connector depth into each tile (mm) | float | `10.0` | 4.0 to 20.0 |
 | `clearance` | Connector hole clearance (mm, diametral) | float | `0.2` | 0.0 to 0.6 |
 | `segments` | Round segments | int | `48.0` | 24.0 to 128.0 |

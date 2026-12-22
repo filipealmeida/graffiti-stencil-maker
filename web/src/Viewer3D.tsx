@@ -9,6 +9,7 @@ import { layoutPlateMeta, type PlateMeta } from './plateMeta'
 export type { PlateMeta } from './plateMeta'
 
 export interface Part { name: string; url: string }
+export interface VolumeMeta { parts: { file: string; origin: [number, number, number]; size: [number, number, number] }[] }
 interface Scene3D {
   meshes: THREE.Mesh[]
   geos: { hi: THREE.BufferGeometry; lo?: THREE.BufferGeometry; sm?: THREE.BufferGeometry; lod: boolean; base?: THREE.BufferAttribute | null; frag?: THREE.BufferAttribute | null; fragOn?: boolean }[]
@@ -115,7 +116,7 @@ function coarse(src: THREE.BufferGeometry): THREE.BufferGeometry {
 // the camera survives regenerations so a finished run doesn't reset the user's view
 let savedCam: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null
 
-export default function Viewer3D({ parts, plate: metadata, defects }: { parts: Part[]; plate?: PlateMeta | null; defects?: MeshMarkers }) {
+export default function Viewer3D({ parts, plate: metadata, volume, defects }: { parts: Part[]; plate?: PlateMeta | null; volume?: VolumeMeta | null; defects?: MeshMarkers }) {
   const plate = useMemo(() => layoutPlateMeta(metadata), [metadata])
   const host = useRef<HTMLDivElement>(null)
   const sc = useRef<Scene3D | null>(null)
@@ -144,7 +145,7 @@ export default function Viewer3D({ parts, plate: metadata, defects }: { parts: P
   const urls = parts.map((p) => p.url).join('|')
   const tileRe = /_r(\d+)c(\d+)\.stl$/
   const isTile = (n: string) => tileRe.test(n)
-  const tiled = parts.some((p) => isTile(p.name))
+  const tiled = !!volume?.parts.length || parts.some((p) => isTile(p.name))
   const colorOf = (i: number) => (parts.length > 1 ? new THREE.Color().setHSL((i * 0.137) % 1, 0.55, 0.62) : new THREE.Color(0xffffff))
   useEffect(() => { beforeOnly.current = null; setHidden(new Set()); setExplode(tiled ? 12 : 0) }, [urls])
 
@@ -202,7 +203,8 @@ export default function Viewer3D({ parts, plate: metadata, defects }: { parts: P
         hi.computeVertexNormals()
         if (/^ring_\d+_/.test(parts[i].name)) shadePockets(hi)
         hi.computeBoundingBox()
-        box.union(hi.boundingBox!)
+        const volumePart = volume?.parts.find((p) => p.file === parts[i].name)
+        if (!volume || volumePart) box.union(volumePart ? hi.boundingBox!.clone().translate(new THREE.Vector3(...volumePart.origin)) : hi.boundingBox!)
         centers.push(hi.boundingBox!.getCenter(new THREE.Vector3()))
         boxes.push(hi.boundingBox!.clone())
         geoms.push({ hi, lod: wantLod })
@@ -242,7 +244,7 @@ export default function Viewer3D({ parts, plate: metadata, defects }: { parts: P
       renderer.dispose()
       el.replaceChildren()
     }
-  }, [urls])
+  }, [urls, volume])
 
   useEffect(() => {
     const s = sc.current
@@ -297,6 +299,20 @@ export default function Viewer3D({ parts, plate: metadata, defects }: { parts: P
       mat.side = clip < 1 || defects ? THREE.DoubleSide : THREE.FrontSide
       mat.needsUpdate = true
       m.visible = !hidden.has(parts[i].name)
+      if (volume) {
+        const part = volume.parts.find((entry) => entry.file === parts[i].name)
+        if (part) {
+          const pos = new THREE.Vector3(...part.origin)
+          const direction = new THREE.Vector3(...part.origin).add(new THREE.Vector3(...part.size).multiplyScalar(0.5)).sub(s.center)
+          if (direction.lengthSq() > 0) pos.add(direction.normalize().multiplyScalar(explode))
+          m.position.copy(pos)
+        } else {
+          const sz = s.boxes[i].getSize(new THREE.Vector3())
+          m.position.set(s.box.min.x + ax - s.boxes[i].min.x, s.box.min.y - 15 - sz.y - s.boxes[i].min.y, s.box.min.z - s.boxes[i].min.z)
+          ax += sz.x + 8
+        }
+        return
+      }
       const t = info[i]
       if (t) m.position.set(colX.get(+t[2])!, rowY.get(+t[1])!, 0)
       else if (isSlab(i)) {
@@ -326,7 +342,7 @@ export default function Viewer3D({ parts, plate: metadata, defects }: { parts: P
     const partDims: Record<string, string> = {}
     s.boxes.forEach((b, i) => { const d = b.getSize(new THREE.Vector3()); partDims[parts[i].name] = fmt(d.x, d.y, d.z) })
     let total: string
-    if (tiles.length) {
+    if (tiles.length && !volume) {
       // assembled plate: tiles side by side without spacing
       const zmax = Math.max(...tiles.map((i) => s.boxes[i].getSize(new THREE.Vector3()).z))
       let tw = [...colW.values()].reduce((a, b) => a + b, 0), th = [...rowH.values()].reduce((a, b) => a + b, 0)
@@ -350,7 +366,7 @@ export default function Viewer3D({ parts, plate: metadata, defects }: { parts: P
       s.meshes[i].position.set(ax + sz.x / 2 - s.centers[i].x, ay - sz.y / 2 - s.centers[i].y, -s.boxes[i].min.z)
       ax += sz.x + 8
     })
-  }, [wire, frags, shading, detail, interacting, explode, clip, ready, hidden, plate, defects])
+  }, [wire, frags, shading, detail, interacting, explode, clip, ready, hidden, plate, volume, defects])
 
   useEffect(() => {
     const mesh = sc.current?.meshes[0]

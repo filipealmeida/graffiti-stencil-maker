@@ -314,7 +314,7 @@ export default function Workbench() {
               ? <Viewer3D parts={[{ name: 'source mesh', url: model.snapshot.url }]} defects={model.snapshot.info.markers} />
               : <p className="mut center">{model.error || 'Open a model to inspect it.'}</p>)}
             {cur?.kind === 'solid' && t.id !== 'mesh_import' && <Viewer3D parts={solidParts()} />}
-            {cur?.kind === 'parts' && <Viewer3D parts={partsList()} plate={info?.meta?.plate} />}
+            {cur?.kind === 'parts' && <Viewer3D parts={partsList()} plate={info?.meta?.plate} volume={info?.meta?.volume} />}
           </Suspense>
         </section>
         {t.id === 'tone_patterns' && showLattices && <LatticePanel key={node.id} node={node} type={t} target={toneTarget} onTargetChange={setToneSelection} />}

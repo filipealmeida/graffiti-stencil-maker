@@ -63,6 +63,9 @@ pub(in crate::graph) fn run_transform_3d(
             ])
         }
         Some(Value::Parts(src)) => {
+            if src.meta["volume"].is_object() {
+                return Err("Transform 3D cannot preserve assembly positions for Z-split parts; transform the solid before splitting".into());
+            }
             let files = src
                 .files
                 .iter()
@@ -208,6 +211,9 @@ pub(in crate::graph) fn run_export(
     let tp = tiles::TileParams {
         max_x: p.f("max_x"),
         max_y: p.f("max_y"),
+        max_z: 0.0,
+        volume: false,
+        volume_spacing: tiles::SPACING_TARGET_MM,
         shape: connector_shape(p),
         diameter: p.s("connector_d").parse().unwrap_or(3.0),
         depth: p.f("depth"),
@@ -352,6 +358,9 @@ pub(in crate::graph) fn run_tiles(
     let tp = tiles::TileParams {
         max_x: p.f("max_x"),
         max_y: p.f("max_y"),
+        max_z: p.f("max_z"),
+        volume: p.s("split_mode") == "3D object",
+        volume_spacing: p.f("volume_spacing"),
         shape: connector_shape(p),
         diameter: p.s("connector_d").parse().unwrap_or(3.0),
         depth: p.f("depth"),
@@ -368,6 +377,9 @@ pub(in crate::graph) fn run_tiles(
     let mesh = crate::mesh::Mesh::from_stl(&s.stl)?;
     crate::progress::step("read plate", 0.05);
     let t = if p.s("connector") == "hinge (slide-in)" {
+        if tp.volume {
+            return Err("hinge (slide-in) is only available in stencil / plate mode".into());
+        }
         let hp = super::tiling::hinge_params(p, st["plate_top_mm"].as_f64().unwrap_or(thickness));
         tiles::tile_with_hinge(&mesh, &tp, &hp)?
     } else {
@@ -376,12 +388,16 @@ pub(in crate::graph) fn run_tiles(
     crate::progress::step("cut tiles", 0.9);
     let mut files = Vec::new();
     let mut parts = Vec::new();
+    let mut volume_parts = Vec::new();
     for x in &t.tiles {
         if !x.mesh.is_watertight() {
             return Err(format!("verification failed: {} is not watertight", x.name));
         }
         let file = format!("{}.stl", x.name);
         parts.push(json!({"file": file, "role": "tile", "origin": x.origin, "size": x.size}));
+        volume_parts.push(json!({"file": file, "role": "tile",
+            "origin": [x.origin[0], x.origin[1], x.origin_z],
+            "size": [x.size[0], x.size[1], x.size_z]}));
         files.push((file, x.mesh.to_stl()));
     }
     if let Some(r) = &t.rod {
@@ -407,6 +423,13 @@ pub(in crate::graph) fn run_tiles(
             "seams": t.seams, "connectors": t.connectors, "parts": parts,
         },
     });
+    if t.info["grid"]
+        .as_array()
+        .is_some_and(|grid| grid.len() == 3)
+    {
+        meta["volume"] = json!({"parts": volume_parts});
+        meta.as_object_mut().unwrap().remove("plate");
+    }
     if p.s("connector") == "hinge (slide-in)" {
         let hp = super::tiling::hinge_params(p, st["plate_top_mm"].as_f64().unwrap_or(thickness));
         meta["hinge"] = json!({
@@ -437,6 +460,9 @@ pub(in crate::graph) fn run_pads(
     let Some(Value::Parts(src)) = i.get("parts") else {
         return Err("nothing is connected to the 'parts' input: connect parts".into());
     };
+    if src.meta["volume"].is_object() {
+        return Err("Add pads & mounting holes requires flat plate tiles; it does not support Z-split 3D objects".into());
+    }
     let plate = &src.meta["plate"];
     if plate.is_null() {
         return Err(

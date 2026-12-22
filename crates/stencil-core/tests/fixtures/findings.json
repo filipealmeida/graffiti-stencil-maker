@@ -123,6 +123,30 @@
     ]
   },
   {
+    "name": "3D object connector and loose piece warnings",
+    "type": "tiles",
+    "params": {},
+    "info": {
+      "kind": "parts",
+      "meta": {
+        "tiling": {
+          "mode": "3D object",
+          "loose_pieces": 1,
+          "loose_tiles": 1,
+          "positions_without_room": 2,
+          "unconnected_seams": 1,
+          "thin_wall_holes": 3
+        }
+      }
+    },
+    "expected": [
+      { "level": "warn", "text": "1 piece loose in 1 tile: inspect the separate pieces before printing" },
+      { "level": "warn", "text": "2 occupied connector search areas have no suitable pocket: inspect the cut faces" },
+      { "level": "warn", "text": "1 cut face has no connector: inspect assembly or change the split" },
+      { "level": "warn", "text": "3 connector pockets have reduced wall thickness" }
+    ]
+  },
+  {
     "name": "pre-tiled parts do not report paint under blocks",
     "type": "tiles",
     "params": {},

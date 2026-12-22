@@ -93,3 +93,43 @@ test('single-thread fallback imports binary STL with a solid header', async ({ p
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(false)
   await expect(page.locator('aside')).toContainText('[40,20,2]')
 })
+
+test('split volume offers object mode without changing the stencil default', async ({ page }) => {
+  const points = vertices.map(([x, y, z]) => [(x + 10) * 2.5, (y + 5) * 3, (z + 2) * 45])
+  const model = Buffer.from(`solid object\n${faces.map((t) => `facet normal 0 0 0\nouter loop\n${t.map((i) => `vertex ${points[i].join(' ')}`).join('\n')}\nendloop\nendfacet`).join('\n')}\nendsolid object`)
+  const project = {
+    version: 2,
+    graph: {
+      nodes: [
+        { id: 'import', type: 'studio', position: { x: 0, y: 0 }, data: { type: 'mesh_import', params: { model_id: 'object', format: 'stl' } } },
+        { id: 'split', type: 'studio', position: { x: 400, y: 0 }, data: { type: 'tiles', params: { max_x: 60, max_y: 100 } } },
+      ],
+      edges: [{ id: 'edge', source: 'import', sourceHandle: 'solid', target: 'split', targetHandle: 'solid' }],
+    },
+    images: {},
+    models: { object: { name: 'object.stl', format: 'stl', base64: model.toString('base64') } },
+  }
+  await page.goto('/')
+  await page.locator('#open-project').setInputFiles({ name: 'object.stencil.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(project)) })
+  const split = page.locator('.react-flow__node').filter({ hasText: 'Split volume' })
+  await expect(split.locator('[title=done]')).toBeVisible({ timeout: 60_000 })
+  await split.dispatchEvent('click')
+  const side = page.locator('aside')
+  await expect(side.getByLabel('Split mode')).toHaveValue('stencil / plate')
+  await expect(side.getByLabel('3D connector target spacing', { exact: true })).toHaveCount(0)
+  const download = side.getByRole('link', { name: 'Download ZIP' })
+  await expect(download).toBeVisible()
+  const previous = await download.getAttribute('href')
+  await side.getByLabel('Split mode').selectOption('3D object')
+  await expect(side.getByLabel('3D connector target spacing', { exact: true }).first()).toBeVisible()
+  await expect(split.locator('[title=done]')).toBeVisible({ timeout: 60_000 })
+  await expect(download).not.toHaveAttribute('href', previous!)
+  await expect(side).toContainText('connector_hex_d4mm.stl')
+  const beforeZ = await download.getAttribute('href')
+  await side.getByRole('spinbutton', { name: 'Maximum Z (height) (0 = off)' }).fill('50')
+  await expect(download).not.toHaveAttribute('href', beforeZ!, { timeout: 60_000 })
+  await expect(side).toContainText('volume_z2r1c1.stl')
+  await side.getByRole('button', { name: 'Open preview' }).click()
+  await expect(page.locator('.bench-view canvas')).toBeVisible()
+  await expect(page.locator('.bench-view')).toContainText('Assembled: 100.0 × 60.0 × 90.0 mm', { timeout: 60_000 })
+})

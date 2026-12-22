@@ -61,12 +61,15 @@ pub(super) fn run_fragments(
     let n = (p.f("keep") as usize).max(1);
     let floating_only = p.b("only_floating");
     // with a plate description only its tiles are cleaned; connector and joiner files are left alone
-    let tiles: Option<Vec<String>> = src.meta["plate"]["parts"].as_array().map(|a| {
-        a.iter()
-            .filter(|e| e["role"] == "tile")
-            .filter_map(|e| e["file"].as_str().map(str::to_string))
-            .collect()
-    });
+    let tiles: Option<Vec<String>> = src.meta["volume"]["parts"]
+        .as_array()
+        .or_else(|| src.meta["plate"]["parts"].as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|e| e["role"] == "tile")
+                .filter_map(|e| e["file"].as_str().map(str::to_string))
+                .collect()
+        });
     let mut files = Vec::with_capacity(src.files.len());
     let mut removed = Vec::new();
     let (mut pieces_removed, mut volume_removed, mut tiles_cleaned) = (0usize, 0.0f64, 0usize);

@@ -683,21 +683,45 @@ test('rapid edits settle into one finished run', async ({ page }) => {
   await expect(page.locator('aside')).toContainText('100%')
 })
 
-test('a heavy node is abandoned by restarting the worker, and the next run still works', async ({ page }) => {
-  await open(page, 'Simple', { name: 'large.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1500"><circle cx="1000" cy="750" r="500"/></svg>') })
+test('a stalled run is abandoned by restarting the worker, and the next run still works', async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = window as unknown as { __holdNextRun: boolean }
+    const held = new WeakMap<Worker, number>()
+    const Original = window.Worker
+    window.Worker = class extends Original {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options)
+        let started = false
+        this.addEventListener('message', (event: MessageEvent<WorkerResponse>) => {
+          if (event.data.id !== held.get(this)) return
+          if (!started && event.data.kind === 'progress' && event.data.step.state.state === 'running') {
+            started = true
+            return
+          }
+          event.stopImmediatePropagation()
+        })
+      }
+    }
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (this: Worker, message: WorkerRequest, ...rest: [Transferable[]?]) {
+      if (message.op === 'run' && state.__holdNextRun) {
+        state.__holdNextRun = false
+        held.set(this, message.id)
+      }
+      post.call(this, message, ...rest)
+    }
+  })
+  await open(page)
   await page.locator('.react-flow__node').first().dispatchEvent('click')
+  await page.evaluate(() => { (window as unknown as { __holdNextRun: boolean }).__holdNextRun = true })
   await setSlider(page, 99)
-  await expect(page.locator('[title=running]').first()).toBeVisible({ timeout: 30_000 })
-  await expect.poll(() => page.locator('[title=running]').count()).toBeGreaterThan(0)
-  await page.waitForTimeout(600)
+  await expect(page.locator('[title=running]').first()).toBeVisible()
+  await page.waitForTimeout(400)
   const workers = await page.evaluate(() => (window as any).__workers)
-  const stillRunning = (await page.locator('[title=running]').count()) > 0
   await setSlider(page, 13)
+  await expect.poll(() => page.evaluate(() => (window as any).__workers)).toBeGreaterThan(workers)
   await settled(page)
-  // a node that already finished needs no respawn
-  const after = await page.evaluate(() => (window as any).__workers)
-  expect(after).toBeLessThanOrEqual(workers + 1)
-  if (stillRunning) expect(after).toBeGreaterThanOrEqual(workers)
+  await expect(page.getByRole('slider', { name: 'Working resolution' })).toHaveValue('13')
 })
 
 test('undo returns to the previous value', async ({ page }) => {
@@ -993,7 +1017,7 @@ test('a render crash shows a recovery page instead of a black window', async ({ 
 test('templates menu rebuilds the graph around the picture', async ({ page }) => {
   await open(page)
   await page.getByRole('button', { name: /Templates/ }).click()
-  await page.getByRole('button', { name: /^Vector image → threshold →/ }).click()
+  await page.locator('.menu button').filter({ has: page.getByText('Vector', { exact: true }) }).click()
   await expect(page.locator('.react-flow__node').filter({ hasText: 'Vector stencil' })).toBeVisible()
 })
 
@@ -1103,9 +1127,10 @@ test('+ All lists every node by usage with counts, menus flow into columns, and 
   expect(xs.size).toBeGreaterThan(1)
   await page.keyboard.press('Escape')
   await expect(page.locator('.perf')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Perf', exact: true }).click()
+  await page.getByRole('button', { name: 'View ▾' }).click()
+  await page.getByRole('menuitemcheckbox', { name: /Performance panel/ }).click()
   await expect(page.locator('.perf')).toContainText('Engine workers')
-  await page.getByRole('button', { name: 'Perf', exact: true }).click()
+  await page.getByRole('menuitemcheckbox', { name: /Performance panel/ }).click()
   await expect(page.locator('.perf')).toHaveCount(0)
 })
 
@@ -1278,7 +1303,7 @@ test('dragging a seam that would break the tile size limit snaps back and says w
 
 test('dragging a seam edits the layout, and Reset layout brings the automatic one back', async ({ page }) => {
   await openLayoutPreview(page)
-  const wide = page.locator('.bench').getByRole('spinbutton', { name: 'Largest tile width', exact: true })
+  const wide = page.locator('.bench').getByRole('spinbutton', { name: 'Maximum X (width)', exact: true })
   await wide.fill('300')
   await wide.blur()
   await page.waitForTimeout(1200)
@@ -1438,7 +1463,8 @@ test('Show help is remembered from node to node and Escape steps back one level 
 
 test('the engine thread budget leaves at least one core free when threads are available', async ({ page }) => {
   await open(page)
-  await page.getByRole('button', { name: 'Perf', exact: true }).click()
+  await page.getByRole('button', { name: 'View ▾' }).click()
+  await page.getByRole('menuitemcheckbox', { name: /Performance panel/ }).click()
   const cores = await page.evaluate(() => navigator.hardwareConcurrency)
   if (process.env.EXPECT_THREADS) await expect(page.locator('.perf')).toContainText('multi-threaded')
   const shown = Number((await page.locator('.perf').textContent())?.match(/engine uses (\d+)/)?.[1] ?? '1')
@@ -1479,17 +1505,32 @@ test('the Report panel gives a print verdict, lists findings and times each node
   await open(page)
   await page.getByRole('button', { name: /Templates/ }).click()
   await page.locator('.menu button').filter({ hasText: 'Tiles first' }).click()
-  await expect(page.locator('.report')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Report', exact: true }).click()
-  await expect(page.locator('.report .verdict')).toHaveText(/ready|check|blocked/)
-  await page.getByRole('button', { name: 'Report', exact: true }).click()
-  await expect(page.locator('.report')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Report', exact: true }).click()
-  await page.locator('.react-flow__node').filter({ hasText: 'Add pads & mounting holes' }).first().dispatchEvent('dblclick')
-  await expect(page.locator('.v3bar label').filter({ hasText: 'layout' }).locator('input')).toBeVisible({ timeout: 80_000 })
-  await expect(page.locator('.report .verdict')).toHaveText(/ready|check|blocked/, { timeout: 30_000 })
-  await expect(page.locator('.report').getByRole('list', { name: 'Timing' }).locator('li').first()).toBeVisible()
-  await expect(page.locator('.report')).toContainText('Tile plan')
+  await settled(page)
+  await page.getByRole('button', { name: /^Report/ }).click()
+  const report = page.getByRole('region', { name: 'Run report' })
+  await expect(report.locator('.verdict')).toHaveText(/ready|check|blocked/)
+  await expect(report.getByRole('button', { name: 'Close report' })).toBeVisible()
+  await expect(report.getByRole('button', { name: 'Add Bridges' })).toBeVisible()
+  await expect(report.locator('.report-timing')).not.toHaveAttribute('open', '')
+  await report.locator('.report-timing summary').click()
+  await expect(report.getByRole('list', { name: 'Timing' }).locator('li').first()).toBeVisible()
+  await report.getByRole('button', { name: 'Close report' }).click()
+  await expect(report).toHaveCount(0)
+})
+
+test('Export lists only final printable outputs and shows readiness', async ({ page }) => {
+  await open(page)
+  await page.getByRole('button', { name: 'Export', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Export your result' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText(/Print readiness: (ready|check|blocked)/)
+  const outputs = dialog.getByRole('list', { name: 'Final outputs' })
+  await expect(outputs).toContainText('Bridges')
+  await expect(outputs.getByRole('link', { name: /Download STL/ })).toHaveCount(1)
+  await expect(outputs.getByRole('link', { name: /Download STL/ })).toHaveAttribute('download', /\.stl$/)
+  await expect(outputs).not.toContainText('Stencil')
+  await dialog.getByRole('button', { name: 'Close export' }).click()
+  await expect(dialog).toHaveCount(0)
 })
 
 test('the History list names edits and jumps back to an earlier state', async ({ page }) => {
@@ -1556,10 +1597,12 @@ test('Rerun and the Report button counts are available', async ({ page }) => {
 })
 
 test('the studio has no serious accessibility violations', async ({ page }) => {
-  await open(page)
   const bad = async () => (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()).violations
     .filter((x) => x.impact === 'serious' || x.impact === 'critical')
     .map((x) => `${x.id}: ${x.nodes.slice(0, 3).map((n) => n.target.join(' ')).join(' | ')}`)
+  await page.goto('/')
+  expect(await bad()).toEqual([])
+  await open(page)
   expect(await bad()).toEqual([])
   await page.locator('.react-flow__node').nth(1).click()
   expect(await bad()).toEqual([])
@@ -1878,7 +1921,7 @@ test('a failed run offers a jump to the node that failed', async ({ page }) => {
 
 test('the toolbar buttons are icons that each carry a tooltip and a name', async ({ page }) => {
   await open(page)
-  for (const name of ['Templates', 'Command palette', 'History', 'Undo', 'Redo', 'Rerun', 'Report', 'Perf', 'Console']) {
+  for (const name of ['Templates', 'Command palette', 'History', 'Undo', 'Redo', 'Rerun', 'Report']) {
     const b = page.locator('header').getByRole('button', { name: new RegExp(`^${name}`) })
     await expect(b, name).toBeVisible()
     await expect(b.locator('svg.icon'), name).toHaveCount(1)
@@ -1886,6 +1929,10 @@ test('the toolbar buttons are icons that each carry a tooltip and a name', async
   }
   await expect(page.locator('header label[title="Open image…"] svg.icon')).toHaveCount(1)
   await expect(page.locator('header').getByRole('button', { name: /Project/ })).toBeVisible()
+  await expect(page.locator('header').getByRole('button', { name: 'Export' })).toBeVisible()
+  await page.locator('header').getByRole('button', { name: /View/ }).click()
+  await expect(page.getByRole('menuitemcheckbox', { name: /Performance panel/ })).toBeVisible()
+  await expect(page.getByRole('menuitemcheckbox', { name: /Console/ })).toBeVisible()
 })
 
 test('a node added while the view is panned away is brought into view', async ({ page }) => {
@@ -1992,9 +2039,32 @@ test('an empty canvas offers a way in, and it goes away with the graph', async (
   await page.goto('/')
   const card = page.locator('.empty-card')
   await expect(card.getByText('Open image…')).toBeVisible()
+  await expect(card.getByRole('group', { name: 'What are you making?' })).toBeVisible()
   await card.locator('input[type=file]').setInputFiles({ name: 'disc.png', mimeType: 'image/png', buffer: png() })
   await expect(page.locator('.react-flow__node').first()).toBeVisible()
   await expect(card).toHaveCount(0)
+})
+
+test('the first-run goal selects the matching starter graph', async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 800 })
+  await page.goto('/')
+  const card = page.locator('.empty-card')
+  await card.getByRole('radio', { name: /Layered colours/ }).check()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  await card.locator('input[type=file]').setInputFiles({ name: 'disc.png', mimeType: 'image/png', buffer: png() })
+  await expect(page.locator('.react-flow__node').filter({ hasText: 'Split colours' })).toBeVisible()
+  const plates = page.locator('.react-flow__node[data-id^="stencil-"]')
+  await expect(plates).toHaveCount(2)
+  await expect(plates.nth(0)).toContainText('Colour 1')
+  await expect(plates.nth(1)).toContainText('Colour 2')
+})
+
+test('the Laser / CNC first-run goal starts with a Cut sheet node', async ({ page }) => {
+  await page.goto('/')
+  const card = page.locator('.empty-card')
+  await card.getByRole('radio', { name: /Laser \/ CNC/ }).check()
+  await card.locator('input[type=file]').setInputFiles({ name: 'disc.png', mimeType: 'image/png', buffer: png() })
+  await expect(page.locator('.react-flow__node').filter({ hasText: 'Cut sheet' })).toBeVisible()
 })
 
 test('the Project menu saves under the project name and shows it as saved', async ({ page }) => {

@@ -66,7 +66,7 @@ export function Field({ p, value, onChange, nodeType }: { p: ParamDef; value: un
 }
 
 // settings that mean nothing when the connector is none (the depth stays: it still sets the smallest tile)
-const NO_CONNECTOR = ['connector_d', 'clearance', 'spacing', 'segments', 'reinforce']
+const NO_CONNECTOR = ['connector_d', 'clearance', 'spacing', 'volume_spacing', 'segments', 'reinforce']
 
 export default function ParamForm({ node, type, layers, before, toneTarget, onToneTarget }: { node: StudioNode; type: NodeType; layers?: number; before?: ReactNode; toneTarget?: string; onToneTarget?: (target: string) => void }) {
   const setParam = useStudio((s) => s.setParam)
@@ -111,7 +111,11 @@ export default function ParamForm({ node, type, layers, before, toneTarget, onTo
           {g && <legend>{target && onToneTarget
               ? <button type="button" className="tone-target" aria-pressed={toneTarget === target} onClick={() => onToneTarget(target)}>{title}</button>
               : title}</legend>}
-          {editable.filter((p) => (p.group ?? '') === g && !(node.data.params.connector === 'none' && NO_CONNECTOR.includes(p.name))).map((p) => {
+          {editable.filter((p) => (p.group ?? '') === g
+            && !(node.data.params.connector === 'none' && NO_CONNECTOR.includes(p.name))
+            && !(type.id === 'tiles' && p.name === 'volume_spacing' && node.data.params.split_mode !== '3D object')
+            && !(type.id === 'tiles' && p.name === 'max_z' && node.data.params.split_mode !== '3D object')
+            && !(type.id === 'tiles' && p.name === 'reinforce' && node.data.params.split_mode === '3D object')).map((p) => {
             const v = node.data.params[p.name] ?? p.default
             const isLayer = layers && node.data.type === 'remesh' && (p.name === 'layer_from' || p.name === 'layer_to')
             if (!isLayer) {

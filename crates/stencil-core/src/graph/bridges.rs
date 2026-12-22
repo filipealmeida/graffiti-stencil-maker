@@ -394,6 +394,11 @@ fn bridge_solid(s: &Solid, p: &P) -> Result<Outputs, String> {
 }
 
 fn bridge_parts(src: &Parts, p: &P) -> Result<Outputs, String> {
+    if src.meta["volume"].is_object() {
+        return Err(
+            "Bridges on parts requires a flat plate; it does not support Z-split 3D objects".into(),
+        );
+    }
     let plate = &src.meta["plate"];
     let (top, layer) = (num(&plate["top"]), num(&plate["layer"]));
     if plate.is_null() || top <= 0.0 || layer <= 0.0 {

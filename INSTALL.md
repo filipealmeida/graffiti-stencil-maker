@@ -9,7 +9,7 @@ The current version is written in Rust, with a React/Vite web studio and a WebAs
 | Rust stable and Cargo | CLI and engine | Install with [rustup](https://rustup.rs/) |
 | `wasm32-unknown-unknown` target | Building the studio engine | Installed through `rustup target add wasm32-unknown-unknown` |
 | `wasm-pack` | Building the WebAssembly package | Install from the [wasm-pack guide](https://rustwasm.github.io/wasm-pack/installer/) |
-| Node.js 22 and npm | Building or developing the studio | The lockfile is tested with Node 22 |
+| Node.js 22.12 or newer and npm | Building or developing the studio | CI uses Node 22; `.nvmrc` selects it with nvm |
 
 ## Build the CLI
 
@@ -22,6 +22,9 @@ cargo build --release -p stencil-cli
 The executable is `target/release/stencil` on Linux/macOS and `target/release/stencil.exe` on Windows.
 
 ## Build and run the web studio
+
+With nvm, run `nvm install` and `nvm use` from the repository root to select
+the same Node major version as CI.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -112,3 +115,8 @@ Run the Rust workspace tests from the repository root:
 ```sh
 cargo test --release --workspace
 ```
+
+For the browser suite, build the studio first, then run `cd web && npm run e2e`.
+The tests serve the built `dist` directory, so rebuild after changing web or
+WASM code. To require the threaded engine as CI does, build the optional threaded
+WASM package and run `EXPECT_THREADS=1 npm run e2e` from `web`.

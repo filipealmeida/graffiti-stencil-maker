@@ -159,9 +159,35 @@ pub fn findings(ty: &str, params: &Json, infos: &[Json]) -> Vec<Finding> {
                 add(
                     Level::Warn,
                     format!(
-                        "{} loose in {}: join them with Bridges or drop them with Remove fragments",
+                        "{} loose in {}: {}",
                         plural(n(&t["loose_pieces"]), "piece", "pieces"),
-                        plural(n(&t["loose_tiles"]), "tile", "tiles")
+                        plural(n(&t["loose_tiles"]), "tile", "tiles"),
+                        if t["mode"] == "3D object" {
+                            "inspect the separate pieces before printing"
+                        } else {
+                            "join them with Bridges or drop them with Remove fragments"
+                        }
+                    ),
+                );
+            }
+            if t["mode"] == "3D object" && n(&t["positions_without_room"]) > 0.0 {
+                add(Level::Warn, format!("{} occupied connector search areas have no suitable pocket: inspect the cut faces", n(&t["positions_without_room"])));
+            }
+            if t["mode"] == "3D object" && n(&t["unconnected_seams"]) > 0.0 {
+                add(
+                    Level::Warn,
+                    format!(
+                        "{} no connector: inspect assembly or change the split",
+                        plural(n(&t["unconnected_seams"]), "cut face has", "cut faces have")
+                    ),
+                );
+            }
+            if t["mode"] == "3D object" && n(&t["thin_wall_holes"]) > 0.0 {
+                add(
+                    Level::Warn,
+                    format!(
+                        "{} connector pockets have reduced wall thickness",
+                        n(&t["thin_wall_holes"])
                     ),
                 );
             }

@@ -37,6 +37,10 @@ pub enum Shape {
 pub struct TileParams {
     pub max_x: f64,
     pub max_y: f64,
+    pub max_z: f64,
+    /// Search the full cut face instead of requiring a plate beneath each pocket.
+    pub volume: bool,
+    pub volume_spacing: f64,
     pub shape: Shape,
     pub diameter: f64,
     /// How deep a connector sinks into each of the two tiles (mm).
@@ -65,6 +69,8 @@ pub struct Tile {
     /// Lower-left corner of the tile in the input solid's frame (the mesh itself is moved to start at 0, 0).
     pub origin: [f64; 2],
     pub size: [f64; 2],
+    pub origin_z: f64,
+    pub size_z: f64,
 }
 
 pub struct Tiled {
@@ -372,6 +378,7 @@ struct Geometry {
     /// Pocket depth on each side of the seam, lengthened to cover the bevel.
     depth: f64,
     pocket_len: f64,
+    bottom: f64,
     top: f64,
 }
 
@@ -430,6 +437,7 @@ fn place_connectors(
         r_hole,
         depth,
         pocket_len,
+        bottom: _,
         top,
     } = *g;
     let lean = bevel.lean;
@@ -580,6 +588,132 @@ fn place_connectors(
     })
 }
 
+/// Search each occupied area of a cut face in both directions for locally supported pockets.
+fn place_volume_connectors(
+    solid: &Mesh,
+    seams: &[(usize, f64, f64, f64)],
+    p: &TileParams,
+    g: &Geometry,
+) -> Result<Connectors, String> {
+    let mut holes = Vec::new();
+    let mut cutters = Mesh::default();
+    let (mut thin, mut missed) = (0, 0);
+    let z_count = (((g.top - g.bottom) / p.volume_spacing).ceil() as usize).max(1);
+    let z_cell = (g.top - g.bottom) / z_count as f64;
+    for &(axis, s, a, b) in seams {
+        let reach = g.pocket_len / 2.0 + WALL_MM + 1.0 + g.bevel.lean.abs() * (g.top - g.bottom);
+        let (cl, ch) = if axis == 0 {
+            (
+                [s - reach, a - 1.0, g.bottom - 1.0],
+                [s + reach, b + 1.0, g.top + 1.0],
+            )
+        } else {
+            (
+                [a - 1.0, s - reach, g.bottom - 1.0],
+                [b + 1.0, s + reach, g.top + 1.0],
+            )
+        };
+        let strip = solid.intersect(&Mesh::cuboid(cl, ch))?;
+        let u_count = (((b - a) / p.volume_spacing).ceil() as usize).max(1);
+        let u_cell = (b - a) / u_count as f64;
+        let mut occupied = 0;
+        let mut placed = 0;
+        for iz in 0..z_count {
+            let z0 = g.bottom + iz as f64 * z_cell;
+            let z1 = z0 + z_cell;
+            for iu in 0..u_count {
+                let u0 = a + iu as f64 * u_cell;
+                let u1 = u0 + u_cell;
+                let rect = |z: f64| {
+                    let c = s + g.bevel.lean * (z - g.bevel.z_mid);
+                    if axis == 0 {
+                        [
+                            [c - 0.01, u0],
+                            [c + 0.01, u0],
+                            [c + 0.01, u1],
+                            [c - 0.01, u1],
+                        ]
+                    } else {
+                        [
+                            [u0, c - 0.01],
+                            [u1, c - 0.01],
+                            [u1, c + 0.01],
+                            [u0, c + 0.01],
+                        ]
+                    }
+                };
+                let section = Mesh::loft_quads(rect(z0), z0, rect(z1), z1);
+                if strip.intersect(&section)?.volume().abs() < 1e-8 {
+                    continue;
+                }
+                occupied += 1;
+                let offsets = |width: f64| {
+                    let mut out = vec![0.0];
+                    let mut x = 1.5;
+                    while x < width / 2.0 {
+                        out.extend([x, -x]);
+                        x += 1.5;
+                    }
+                    out
+                };
+                let us = offsets(u_cell);
+                let zs = offsets(z_cell);
+                let mut done = false;
+                'candidate: for &wall in &[WALL_MM, THIN_WALL_MM] {
+                    for &dz in &zs {
+                        for &du in &us {
+                            let u = (u0 + u1) / 2.0 + du;
+                            let z = (z0 + z1) / 2.0 + dz;
+                            let at = |r: f64, len: f64| {
+                                let mut m = rod(p.shape, r, len, p.segments, axis);
+                                m.translate(g.bevel.on_seam(axis, s, u, z));
+                                m
+                            };
+                            let (gl, gh) = at(g.r_hole + wall, g.pocket_len + 2.0 * wall).bounds();
+                            let near = Hole {
+                                lo: gl.map(|v| v - ROW_GAP_MM / 2.0),
+                                hi: gh.map(|v| v + ROW_GAP_MM / 2.0),
+                            };
+                            if gl[1 - axis] < a + p.seam_gap / 2.0
+                                || gh[1 - axis] > b - p.seam_gap / 2.0
+                                || holes.iter().any(|h| overlaps(h, &near))
+                                || p.avoid.iter().any(|&(x, y, r)| {
+                                    (x.clamp(gl[0], gh[0]) - x).hypot(y.clamp(gl[1], gh[1]) - y)
+                                        < r + 0.5
+                                })
+                                || !strip.box_inside(gl, gh)
+                            {
+                                continue;
+                            }
+                            cutters.append(&at(g.r_hole, g.pocket_len));
+                            holes.push(Hole { lo: gl, hi: gh });
+                            thin += (wall < WALL_MM) as usize;
+                            placed += 1;
+                            done = true;
+                            break 'candidate;
+                        }
+                    }
+                }
+                if !done {
+                    missed += 1;
+                }
+            }
+        }
+        if occupied > 0 && placed == 0 {
+            return Err(format!("no room for a connector on the {} seam at {:.1} mm: use a smaller connector, shallower pockets or a different split", if axis == 0 { "X" } else { "Y" }, s));
+        }
+    }
+    Ok(Connectors {
+        holes,
+        cutters,
+        blocks: Mesh::default(),
+        thin,
+        missed,
+        reinforced: 0,
+        added_volume: 0.0,
+    })
+}
+
 /// How many tiles needed each kind of repair, counted while the tiles are cut in parallel.
 #[derive(Default)]
 struct Counts {
@@ -596,6 +730,7 @@ struct Cutter<'a> {
     xs: &'a [f64],
     ys: &'a [f64],
     bevel: Bevel,
+    bottom: f64,
     top: f64,
     drilled: &'a Mesh,
     hinge: Option<(usize, &'a [Mesh])>,
@@ -611,6 +746,7 @@ impl Cutter<'_> {
             xs,
             ys,
             bevel,
+            bottom,
             top,
             drilled,
             hinge,
@@ -658,7 +794,12 @@ impl Cutter<'_> {
         } else {
             (
                 *drilled,
-                Mesh::loft_quads(rect(-1.0), -1.0, rect(top + 1.0), top + 1.0),
+                Mesh::loft_quads(
+                    rect(*bottom - 1.0),
+                    *bottom - 1.0,
+                    rect(top + 1.0),
+                    top + 1.0,
+                ),
             )
         };
         let mut m = source.intersect(&bbox)?;
@@ -776,6 +917,8 @@ impl Cutter<'_> {
             mesh: m,
             origin: [xs[i], ys[j]],
             size: [xs[i + 1] - xs[i], ys[j + 1] - ys[j]],
+            origin_z: 0.0,
+            size_z: top - *bottom,
         }))
     }
 }
@@ -863,6 +1006,194 @@ pub fn hinge_strips(
     Ok(strips)
 }
 
+fn tile_volume_3d(
+    solid: &Mesh,
+    p: &TileParams,
+    xs: &[f64],
+    ys: &[f64],
+    bottom: f64,
+    top: f64,
+) -> Result<Tiled, String> {
+    let zs: Vec<f64> = grid(top - bottom, p.max_z)
+        .into_iter()
+        .map(|z| z + bottom)
+        .collect();
+    let axes = [xs, ys, &zs[..]];
+    let counts = [xs.len() - 1, ys.len() - 1, zs.len() - 1];
+    let gap = p.seam_gap / 2.0;
+    let mut holes: Vec<Hole> = Vec::new();
+    let mut cutters = Mesh::default();
+    let (mut thin, mut missed, mut unconnected) = (0usize, 0usize, 0usize);
+    let mut connector_axes = [0usize; 3];
+    if p.shape != Shape::None {
+        check_connector(p.shape, p.diameter, top - bottom)?;
+        for axis in 0..3 {
+            if counts[axis] > 1
+                && axes[axis]
+                    .windows(2)
+                    .any(|w| w[1] - w[0] < min_tile(p.depth) - 1e-6)
+            {
+                return Err(format!(
+                    "tiles along {} must be at least {:.1} mm to hold connector holes",
+                    ["X", "Y", "Z"][axis],
+                    min_tile(p.depth)
+                ));
+            }
+        }
+        let r = (p.diameter + p.clearance) / 2.0;
+        let pocket_len = 2.0 * p.depth + p.seam_gap;
+        for axis in [2, 0, 1] {
+            let other: Vec<usize> = (0..3).filter(|&k| k != axis).collect();
+            let (u, v) = (other[0], other[1]);
+            for cut in 1..counts[axis] {
+                let s = axes[axis][cut];
+                for i in 0..counts[u] {
+                    for j in 0..counts[v] {
+                        let (ua, ub) = (axes[u][i], axes[u][i + 1]);
+                        let (va, vb) = (axes[v][j], axes[v][j + 1]);
+                        let un = (((ub - ua) / p.volume_spacing).ceil() as usize).max(1);
+                        let vn = (((vb - va) / p.volume_spacing).ceil() as usize).max(1);
+                        let (du, dv) = ((ub - ua) / un as f64, (vb - va) / vn as f64);
+                        let (mut occupied, mut placed) = (0, 0);
+                        for ui in 0..un {
+                            for vi in 0..vn {
+                                let mut sl = [0.0; 3];
+                                let mut sh = [0.0; 3];
+                                sl[axis] = s - 0.01;
+                                sh[axis] = s + 0.01;
+                                sl[u] = ua + ui as f64 * du;
+                                sh[u] = sl[u] + du;
+                                sl[v] = va + vi as f64 * dv;
+                                sh[v] = sl[v] + dv;
+                                if solid.intersect(&Mesh::cuboid(sl, sh))?.volume().abs() < 1e-8 {
+                                    continue;
+                                }
+                                occupied += 1;
+                                let offsets = |width: f64| {
+                                    let mut out = vec![0.0];
+                                    let mut n = 1.5;
+                                    while n < width / 2.0 {
+                                        out.extend([n, -n]);
+                                        n += 1.5;
+                                    }
+                                    out
+                                };
+                                let mut found = false;
+                                'search: for &wall in &[WALL_MM, THIN_WALL_MM] {
+                                    for dv_offset in offsets(dv) {
+                                        for du_offset in offsets(du) {
+                                            let mut center = [0.0; 3];
+                                            center[axis] = s;
+                                            center[u] = (sl[u] + sh[u]) / 2.0 + du_offset;
+                                            center[v] = (sl[v] + sh[v]) / 2.0 + dv_offset;
+                                            let at = |radius: f64, len: f64| {
+                                                let mut mesh =
+                                                    rod(p.shape, radius, len, p.segments, axis);
+                                                mesh.translate(center);
+                                                mesh
+                                            };
+                                            let (gl, gh) =
+                                                at(r + wall, pocket_len + 2.0 * wall).bounds();
+                                            let near = Hole {
+                                                lo: gl.map(|x| x - ROW_GAP_MM / 2.0),
+                                                hi: gh.map(|x| x + ROW_GAP_MM / 2.0),
+                                            };
+                                            if gl[u] < ua + gap
+                                                || gh[u] > ub - gap
+                                                || gl[v] < va + gap
+                                                || gh[v] > vb - gap
+                                                || gl[axis] < axes[axis][cut - 1] + gap
+                                                || gh[axis] > axes[axis][cut + 1] - gap
+                                                || holes.iter().any(|h| overlaps(h, &near))
+                                                || !solid.box_inside(gl, gh)
+                                            {
+                                                continue;
+                                            }
+                                            cutters.append(&at(r, pocket_len));
+                                            holes.push(Hole { lo: gl, hi: gh });
+                                            connector_axes[axis] += 1;
+                                            thin += usize::from(wall < WALL_MM);
+                                            placed += 1;
+                                            found = true;
+                                            break 'search;
+                                        }
+                                    }
+                                }
+                                if !found {
+                                    missed += 1;
+                                }
+                            }
+                        }
+                        unconnected += usize::from(occupied > 0 && placed == 0);
+                    }
+                }
+            }
+        }
+    }
+    let drilled = if cutters.t.is_empty() {
+        solid.clone()
+    } else {
+        solid.subtract(&cutters)?
+    };
+    let mut tiles = Vec::new();
+    let (mut loose, mut loose_tiles) = (0, 0);
+    for k in 0..counts[2] {
+        for j in (0..counts[1]).rev() {
+            for i in 0..counts[0] {
+                let indices = [i, j, k];
+                let mut a = [0.0; 3];
+                let mut b = [0.0; 3];
+                for axis in 0..3 {
+                    a[axis] =
+                        axes[axis][indices[axis]] + if indices[axis] > 0 { gap } else { -1.0 };
+                    b[axis] = axes[axis][indices[axis] + 1]
+                        - if indices[axis] + 1 < counts[axis] {
+                            gap
+                        } else {
+                            -1.0
+                        };
+                }
+                let mut mesh = drilled.intersect(&Mesh::cuboid(a, b))?;
+                if mesh.t.is_empty() {
+                    continue;
+                }
+                let (origin, end) = mesh.bounds();
+                mesh.translate(origin.map(|x| -x));
+                mesh.quantize_f32();
+                let pieces = crate::tile_bridge::components(&mesh).0;
+                loose += pieces.saturating_sub(1);
+                loose_tiles += usize::from(pieces > 1);
+                tiles.push(Tile {
+                    name: format!("volume_z{}r{}c{}", k + 1, counts[1] - j, i + 1),
+                    mesh,
+                    origin: [origin[0], origin[1]],
+                    size: [end[0] - origin[0], end[1] - origin[1]],
+                    origin_z: origin[2],
+                    size_z: end[2] - origin[2],
+                });
+            }
+        }
+    }
+    let info = serde_json::json!({
+        "tiles": tiles.len(), "grid": counts, "mode": "3D object",
+        "connector_spacing_mm": p.volume_spacing, "connectors": holes.len(),
+        "connectors_by_axis": connector_axes,
+        "positions_without_room": missed, "thin_wall_holes": thin,
+        "unconnected_seams": unconnected,
+        "hole_depth_mm": p.depth, "seam_gap_mm": p.seam_gap,
+        "rod_length_mm": rod_length_with_gap(p.depth, p.seam_gap),
+        "loose_pieces": loose, "loose_tiles": loose_tiles,
+    });
+    Ok(Tiled {
+        tiles,
+        rod: (!holes.is_empty())
+            .then(|| connector_rod_with_gap(p.shape, p.diameter, p.depth, p.seam_gap, p.segments)),
+        info,
+        seams: Vec::new(),
+        connectors: Vec::new(),
+    })
+}
+
 fn tile_impl(
     solid: &Mesh,
     p: &TileParams,
@@ -876,16 +1207,28 @@ fn tile_impl(
     }
     let (lo, hi) = solid.bounds();
     let (w, h, top) = (hi[0] - lo[0], hi[1] - lo[1], hi[2]);
+    let bottom = if p.volume { lo[2] } else { 0.0 };
+    if p.volume && (!p.volume_spacing.is_finite() || p.volume_spacing <= 0.0) {
+        return Err("connector target spacing must be greater than zero".into());
+    }
+    if p.volume && hinge.is_some() {
+        return Err("hinge (slide-in) is only available in stencil / plate mode".into());
+    }
+    if p.volume && p.seam_angle_deg != 0.0 {
+        return Err("3D object mode currently requires straight seams (zero bevel angle)".into());
+    }
     let t = if p.thickness > 0.0 { p.thickness } else { top };
     let (gx, gy) = (grid(w, p.max_x), grid(h, p.max_y));
     let (nx, ny) = (gx.len() - 1, gy.len() - 1);
-    if nx * ny == 1 {
+    if nx * ny == 1 && !(p.volume && p.max_z > 0.0 && hi[2] - lo[2] > p.max_z + 1e-9) {
         return Ok(Tiled {
             tiles: vec![Tile {
                 name: "stencil".into(),
                 mesh: solid.clone(),
                 origin: [lo[0], lo[1]],
                 size: [w, h],
+                origin_z: 0.0,
+                size_z: hi[2] - lo[2],
             }],
             rod: None,
             info: serde_json::json!({"tiles": 1, "connectors": 0}),
@@ -895,6 +1238,9 @@ fn tile_impl(
     }
     let xs = shift_seams(solid, 0, lo[0], &gx, p.max_x, p)?;
     let ys = shift_seams(solid, 1, lo[1], &gy, p.max_y, p)?;
+    if p.volume && p.max_z > 0.0 && hi[2] - lo[2] > p.max_z + 1e-9 {
+        return tile_volume_3d(solid, p, &xs, &ys, lo[2], hi[2]);
+    }
     let moved = [(&xs, &gx, lo[0]), (&ys, &gy, lo[1])]
         .iter()
         .map(|(a, g, l)| {
@@ -912,7 +1258,7 @@ fn tile_impl(
         }
     });
     if rods {
-        check(p, t).map_err(|e| {
+        check(p, if p.volume { hi[2] - lo[2] } else { t }).map_err(|e| {
             if hinge.is_some() {
                 format!("perpendicular hex rod diameter {} mm is incompatible with plate thickness {t} mm: {e}", p.diameter)
             } else {
@@ -922,7 +1268,10 @@ fn tile_impl(
     }
     let zs = row_heights(p.shape, p.diameter + p.clearance, t);
     let r_hole = (p.diameter + p.clearance) / 2.0;
-    let bevel = Bevel::new(p.seam_angle_deg, t);
+    let mut bevel = Bevel::new(p.seam_angle_deg, t);
+    if p.volume {
+        bevel.z_mid = (lo[2] + hi[2]) / 2.0;
+    }
     let depth = p.depth + r_hole * bevel.lean;
     let gap_along = p.seam_gap * bevel.secant;
     let pocket_len = 2.0 * depth + gap_along;
@@ -963,6 +1312,7 @@ fn tile_impl(
         r_hole,
         depth,
         pocket_len,
+        bottom,
         top,
     };
     let Connectors {
@@ -973,7 +1323,11 @@ fn tile_impl(
         missed,
         reinforced,
         added_volume,
-    } = place_connectors(solid, &seams, &zs, p, &geom)?;
+    } = if p.volume {
+        place_volume_connectors(solid, &seams, p, &geom)?
+    } else {
+        place_connectors(solid, &seams, &zs, p, &geom)?
+    };
 
     crate::progress::step("place connector holes", 0.3);
     let grown;
@@ -1003,6 +1357,7 @@ fn tile_impl(
         xs: &xs,
         ys: &ys,
         bevel,
+        bottom,
         top,
         drilled: &drilled,
         hinge: hinge.map(|hp| (hp.axis, hinge_strips.as_slice())),
@@ -1030,6 +1385,12 @@ fn tile_impl(
         "loose_pieces": cutter.count.loose.load(std::sync::atomic::Ordering::Relaxed), "loose_tiles": cutter.count.loose_tiles.load(std::sync::atomic::Ordering::Relaxed),
         "reinforced_seams": reinforced, "added_material_mm3": added_volume,
     });
+    if p.volume {
+        info["mode"] = serde_json::json!("3D object");
+        info["connector_spacing_mm"] = serde_json::json!(p.volume_spacing);
+        info["rows"] =
+            serde_json::json!((((top - bottom) / p.volume_spacing).ceil() as usize).max(1));
+    }
     if let Some(hp) = hinge {
         info["connector"] = serde_json::json!("hinge (slide-in)");
         info["hinge_axis"] = serde_json::json!(hp.axis);
@@ -1050,7 +1411,7 @@ fn tile_impl(
         .collect();
     Ok(Tiled {
         tiles,
-        rod: rods
+        rod: (rods && (!p.volume || !holes.is_empty()))
             .then(|| connector_rod_with_gap(p.shape, p.diameter, depth, gap_along, p.segments)),
         info,
         seams: seam_list,
@@ -1066,6 +1427,9 @@ mod tests {
         TileParams {
             max_x: 55.0,
             max_y: 0.0,
+            max_z: 0.0,
+            volume: false,
+            volume_spacing: SPACING_TARGET_MM,
             shape: Shape::Hex,
             diameter: 3.0,
             depth: 10.0,
@@ -1198,6 +1562,9 @@ mod tests {
         let p = TileParams {
             max_x: 60.0,
             max_y: 0.0,
+            max_z: 0.0,
+            volume: false,
+            volume_spacing: SPACING_TARGET_MM,
             shape: Shape::Hex,
             diameter: 3.0,
             depth: POCKET_DEPTH_MM,
@@ -1226,6 +1593,9 @@ mod tests {
         let mk = |depth| TileParams {
             max_x: 60.0,
             max_y: 0.0,
+            max_z: 0.0,
+            volume: false,
+            volume_spacing: SPACING_TARGET_MM,
             shape: Shape::Hex,
             diameter: 3.0,
             depth,
@@ -1298,6 +1668,9 @@ mod tests {
         TileParams {
             max_x: 70.0,
             max_y: 0.0,
+            max_z: 0.0,
+            volume: false,
+            volume_spacing: SPACING_TARGET_MM,
             shape: Shape::Hex,
             diameter: 3.0,
             depth: POCKET_DEPTH_MM,
@@ -1348,6 +1721,9 @@ mod tests {
         let p = TileParams {
             max_x: 60.0,
             max_y: 0.0,
+            max_z: 0.0,
+            volume: false,
+            volume_spacing: SPACING_TARGET_MM,
             shape: Shape::Round,
             diameter: 3.0,
             depth: POCKET_DEPTH_MM,
@@ -1368,6 +1744,9 @@ mod tests {
         TileParams {
             max_x,
             max_y: 0.0,
+            max_z: 0.0,
+            volume: false,
+            volume_spacing: SPACING_TARGET_MM,
             shape: Shape::Hex,
             diameter: 3.0,
             depth: POCKET_DEPTH_MM,
@@ -1511,6 +1890,177 @@ mod tests {
             .err()
             .expect("no room");
         assert!(err.contains("no room"), "{err}");
+    }
+
+    #[test]
+    fn volume_connectors_span_a_floating_object_and_keep_local_walls() {
+        let solid = Mesh::cuboid([0.0, 0.0, 20.0], [100.0, 60.0, 110.0]);
+        let mut p = plain(60.0, 0.0, false);
+        assert!(tile(&solid, &p).is_err());
+        p.volume = true;
+        let result = tile(&solid, &p).unwrap();
+        assert_eq!(result.tiles.len(), 2);
+        assert!(result.tiles.iter().all(|t| t.mesh.is_watertight()));
+        assert_eq!(result.info["mode"], "3D object");
+        assert_eq!(result.info["positions_without_room"], 0);
+        assert_eq!(result.info["thin_wall_holes"], 0);
+        assert!(result.info["connectors"].as_u64().unwrap() >= 6);
+        assert!(result.tiles.iter().all(|t| t.mesh.bounds().0[2] >= 20.0));
+
+        let geom = Geometry {
+            bevel: Bevel {
+                z_mid: 65.0,
+                ..Bevel::new(0.0, 90.0)
+            },
+            r_hole: (p.diameter + p.clearance) / 2.0,
+            depth: p.depth,
+            pocket_len: 2.0 * p.depth,
+            bottom: 20.0,
+            top: 110.0,
+        };
+        let placed = place_volume_connectors(&solid, &[(0, 50.0, 0.0, 60.0)], &p, &geom).unwrap();
+        assert!(placed.holes.iter().all(|h| solid.box_inside(h.lo, h.hi)));
+        let low = placed
+            .holes
+            .iter()
+            .map(|h| h.lo[2])
+            .fold(f64::INFINITY, f64::min);
+        let high = placed
+            .holes
+            .iter()
+            .map(|h| h.hi[2])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(high - low > 50.0, "{low}..{high}");
+    }
+
+    #[test]
+    fn volume_mode_reports_occupied_regions_without_a_safe_pocket() {
+        let solid = Mesh::cuboid([0.0, 0.0, 0.0], [100.0, 30.0, 30.0])
+            .union(&Mesh::cuboid([48.0, 0.0, 29.0], [52.0, 30.0, 60.0]))
+            .unwrap();
+        let mut p = plain(60.0, 0.0, true);
+        p.volume = true;
+        let tiled = tile(&solid, &p).unwrap();
+        assert!(tiled.info["connectors"].as_u64().unwrap() > 0);
+        assert!(tiled.info["positions_without_room"].as_u64().unwrap() > 0);
+        assert_eq!(tiled.info["added_material_mm3"], 0.0);
+        assert!(tiled.tiles.iter().all(|t| t.mesh.is_watertight()));
+    }
+
+    #[test]
+    fn volume_mode_skips_empty_seams_and_rejects_unsupported_bevels() {
+        let mut solid = Mesh::cuboid([0.0, 0.0, 0.0], [30.0, 30.0, 30.0]);
+        solid.append(&Mesh::cuboid([70.0, 0.0, 0.0], [100.0, 30.0, 30.0]));
+        let mut p = plain(60.0, 0.0, false);
+        p.volume = true;
+        let tiled = tile(&solid, &p).unwrap();
+        assert_eq!(tiled.tiles.len(), 2);
+        assert_eq!(tiled.info["positions_without_room"], 0);
+        assert!(tiled.rod.is_none());
+        p.seam_angle_deg = 10.0;
+        assert!(tile(&solid, &p).err().unwrap().contains("straight seams"));
+    }
+
+    #[test]
+    fn volume_mode_handles_negative_z_and_rejects_unjoinable_seams() {
+        let solid = Mesh::cuboid([0.0, 0.0, -90.0], [100.0, 30.0, -10.0]);
+        let mut p = plain(60.0, 0.0, false);
+        p.volume = true;
+        let tiled = tile(&solid, &p).unwrap();
+        assert!(tiled.tiles.iter().all(|t| t.mesh.is_watertight()));
+        assert!(tiled.tiles.iter().all(|t| t.mesh.bounds().0[2] <= -90.0));
+
+        let narrow = Mesh::cuboid([0.0, 0.0, 0.0], [46.0, 30.0, 30.0])
+            .union(&Mesh::cuboid([46.0, 14.0, 14.0], [54.0, 16.0, 16.0]))
+            .unwrap()
+            .union(&Mesh::cuboid([54.0, 0.0, 0.0], [100.0, 30.0, 30.0]))
+            .unwrap();
+        assert!(tile(&narrow, &p).err().unwrap().contains("no room"));
+    }
+
+    #[test]
+    fn volume_split_cuts_xyz_and_preserves_assembly_coordinates() {
+        let solid = Mesh::cuboid([10.0, -20.0, -30.0], [110.0, 40.0, 60.0]);
+        let mut p = plain(60.0, 0.0, false);
+        p.volume = true;
+        p.max_z = 50.0;
+        p.seam_gap = 0.2;
+        let tiled = tile(&solid, &p).unwrap();
+        assert_eq!(tiled.info["grid"], serde_json::json!([2, 1, 2]));
+        assert_eq!(tiled.tiles.len(), 4);
+        assert!(tiled.info["connectors"].as_u64().unwrap() >= 4);
+        assert!(tiled.info["connectors_by_axis"][0].as_u64().unwrap() > 0);
+        assert!(tiled.info["connectors_by_axis"][2].as_u64().unwrap() > 0);
+        assert!(tiled.rod.is_some());
+        for tile in &tiled.tiles {
+            assert!(tile.mesh.is_watertight());
+            let (lo, hi) = tile.mesh.bounds();
+            assert!(lo.iter().all(|n| n.abs() < 1e-4));
+            assert!(hi[0] <= p.max_x && hi[2] <= p.max_z);
+            assert!(tile.origin_z >= -30.0 && tile.origin_z + tile.size_z <= 60.0 + 1e-5);
+        }
+        p.max_x = 200.0;
+        p.shape = Shape::None;
+        p.seam_gap = 0.0;
+        let tiled = tile(&solid, &p).unwrap();
+        assert_eq!(tiled.info["grid"], serde_json::json!([1, 1, 2]));
+        assert!(tiled.rod.is_none());
+        assert!(
+            (tiled.tiles.iter().map(|t| t.mesh.volume()).sum::<f64>() - solid.volume()).abs()
+                < 0.01
+        );
+    }
+
+    #[test]
+    fn volume_split_connects_faces_on_all_three_axes() {
+        let solid = Mesh::cuboid([0.0; 3], [100.0, 100.0, 100.0]);
+        let mut p = plain(60.0, 0.0, false);
+        p.volume = true;
+        p.max_y = 60.0;
+        p.max_z = 60.0;
+        p.seam_gap = 0.2;
+        let tiled = tile(&solid, &p).unwrap();
+        assert_eq!(tiled.info["grid"], serde_json::json!([2, 2, 2]));
+        assert_eq!(tiled.tiles.len(), 8);
+        assert_eq!(tiled.info["unconnected_seams"], 0);
+        assert!(tiled.info["connectors_by_axis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n.as_u64().unwrap() > 0));
+        assert!(tiled.tiles.iter().all(|t| t.mesh.is_watertight()));
+    }
+
+    #[test]
+    fn volume_pockets_keep_their_walls_at_crossing_seams() {
+        let solid = Mesh::cuboid([0.0; 3], [100.0, 60.0, 60.0]);
+        let mut p = plain(60.0, 0.0, false);
+        p.volume = true;
+        p.seam_gap = 0.4;
+        let geom = Geometry {
+            bevel: Bevel::new(0.0, 60.0),
+            r_hole: (p.diameter + p.clearance) / 2.0,
+            depth: p.depth,
+            pocket_len: 2.0 * p.depth + p.seam_gap,
+            bottom: 0.0,
+            top: 60.0,
+        };
+        let seams = [
+            (0, 50.0, 0.0, 30.0),
+            (0, 50.0, 30.0, 60.0),
+            (1, 30.0, 0.0, 50.0),
+            (1, 30.0, 50.0, 100.0),
+        ];
+        let result = place_volume_connectors(&solid, &seams, &p, &geom).unwrap();
+        assert_eq!(result.thin, 0);
+        assert!(result.holes.len() >= 4);
+        for hole in result.holes {
+            if hole.hi[0] - hole.lo[0] > hole.hi[1] - hole.lo[1] {
+                assert!(hole.hi[1] <= 29.8 || hole.lo[1] >= 30.2);
+            } else {
+                assert!(hole.hi[0] <= 49.8 || hole.lo[0] >= 50.2);
+            }
+        }
     }
 
     #[test]

@@ -3,8 +3,10 @@ import { api } from './api'
 import { forgetFile } from './project'
 import { checkpoint, logAction, reportError, undo, useStudio } from './store'
 
+export type FirstRunGoal = 'quick' | 'vector' | 'colour' | 'tiles' | 'cut-sheet'
+
 /** Project and source-file operations, separated from canvas rendering/orchestration. */
-export default function useProjectIO(fit: () => void) {
+export default function useProjectIO(fit: () => void, firstRunGoal: FirstRunGoal = 'vector') {
   const openProject = useCallback(async (file: File) => {
     logAction(`Opening project: ${file.name}`)
     try {
@@ -38,7 +40,11 @@ export default function useProjectIO(fit: () => void) {
       const image = await api.upload(file)
       const state = useStudio.getState()
       if (!state.nodes.length) {
-        state.vectorStarter(image.id, image.name)
+        if (firstRunGoal === 'quick') state.starter(image.id, image.name)
+        else if (firstRunGoal === 'colour') state.colourSetStarter(image.id, image.name)
+        else if (firstRunGoal === 'tiles') state.tiledStarter(image.id, image.name)
+        else if (firstRunGoal === 'cut-sheet') state.cutSheetStarter(image.id, image.name)
+        else state.vectorStarter(image.id, image.name)
         fit()
       } else {
         const sources = state.nodes.filter((node) => node.data.type === 'source')
@@ -59,7 +65,7 @@ export default function useProjectIO(fit: () => void) {
     } catch (error) {
       reportError(error)
     }
-  }, [fit])
+  }, [fit, firstRunGoal])
 
   return { openProject, addFile }
 }

@@ -86,11 +86,11 @@ pub(crate) struct Args {
     #[arg(long)]
     pub(crate) max_overhang: Option<f64>,
 
-    /// Largest tile width in mm (0 = no tiling)
+    /// Maximum X (width) in mm (0 = no X cuts)
     #[arg(long)]
     pub(crate) tile_width: Option<f64>,
-    /// Largest tile height in mm (0 = no tiling)
-    #[arg(long)]
+    /// Maximum Y (depth across the bed) in mm (0 = no Y cuts)
+    #[arg(long = "tile-depth", visible_alias = "tile-height")]
     pub(crate) tile_height: Option<f64>,
     /// Connector shape; none cuts the seams and drills nothing
     #[arg(long, value_parser = ["hex", "round", "none"])]

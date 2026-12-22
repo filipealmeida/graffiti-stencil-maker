@@ -3,9 +3,9 @@ name: stencil
 on:
   push:
     branches: [main]
-    paths: ["Cargo.toml", "Cargo.lock", "crates/**", "web/**", "README.md", "INSTALL.md", "USAGE.md", ".github/workflows/**"]
+    paths: [".nvmrc", "Cargo.toml", "Cargo.lock", "crates/**", "web/**", "README.md", "INSTALL.md", "USAGE.md", ".github/workflows/**"]
   pull_request:
-    paths: ["Cargo.toml", "Cargo.lock", "crates/**", "web/**", "README.md", "INSTALL.md", "USAGE.md", ".github/workflows/**"]
+    paths: [".nvmrc", "Cargo.toml", "Cargo.lock", "crates/**", "web/**", "README.md", "INSTALL.md", "USAGE.md", ".github/workflows/**"]
   workflow_dispatch:
 
 permissions:
@@ -51,7 +51,7 @@ jobs:
           workspaces: .
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: web/package-lock.json
       - name: Install wasm-pack
