@@ -1,11 +1,11 @@
 //! Engine state and registered image, model and font assets.
 
-use super::{cache::hash_hex, mesh_import, mesh_repair, types::Outputs};
-use serde_json::{json, Value as Json};
-use std::{
-    collections::{HashMap, VecDeque},
-    rc::Rc,
+use super::{
+    cache::{hash_hex, OutputCache},
+    mesh_import, mesh_repair,
 };
+use serde_json::{json, Value as Json};
+use std::{collections::HashMap, rc::Rc};
 
 const MAX_IMAGE_BYTES: usize = 100 << 20;
 const MAX_IMAGE_PIXELS: u64 = 100_000_000;
@@ -15,8 +15,7 @@ const MAX_FONT_BYTES: usize = 50_000_000;
 pub struct Engine {
     pub(super) uploads: HashMap<String, Vec<u8>>,
     pub(super) fonts: HashMap<String, Rc<Vec<u8>>>,
-    pub(super) cache: HashMap<String, Rc<Outputs>>,
-    pub(super) order: VecDeque<String>,
+    pub(super) cache: OutputCache,
     pub(super) fresh: Vec<(String, String)>,
 }
 

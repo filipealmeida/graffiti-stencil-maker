@@ -335,9 +335,40 @@ fn install_panic_hook() {
 }
 
 #[wasm_bindgen]
+pub struct EncodedArtifact {
+    mime: &'static str,
+    bytes: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl EncodedArtifact {
+    #[wasm_bindgen(getter)]
+    pub fn mime(&self) -> String {
+        self.mime.to_string()
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+#[wasm_bindgen]
 pub struct Engine {
     inner: stencil_core::graph::Engine,
     progress: Option<js_sys::Function>,
+}
+
+/// Run-local state, deliberately separate from Engine so abandoning an older run cannot clear a newer one.
+#[wasm_bindgen]
+pub struct PreparedRun {
+    inner: stencil_core::graph::PreparedRun,
+}
+
+#[wasm_bindgen]
+impl PreparedRun {
+    pub fn schedule(&self) -> String {
+        self.inner.schedule().to_string()
+    }
 }
 
 #[wasm_bindgen]
@@ -439,6 +470,36 @@ impl Engine {
         } else {
             Some(serde_json::from_str(targets_json).map_err(|e| JsError::new(&e.to_string()))?)
         };
+        self.install_progress();
+        let out = self
+            .inner
+            .run(&graph, targets.as_deref(), &js_sys::Date::now)
+            .to_string();
+        stencil_core::progress::set_hook(None);
+        Ok(out)
+    }
+
+    /// Parses, migrates, validates and plans once; callers step nodes between message-loop turns.
+    pub fn prepare(&self, graph_json: &str, targets_json: &str) -> Result<PreparedRun, JsError> {
+        let graph = serde_json::from_str(graph_json).map_err(|e| JsError::new(&e.to_string()))?;
+        let targets: Option<Vec<String>> = if targets_json.is_empty() {
+            None
+        } else {
+            Some(serde_json::from_str(targets_json).map_err(|e| JsError::new(&e.to_string()))?)
+        };
+        stencil_core::graph::PreparedRun::new(&graph, targets.as_deref())
+            .map(|inner| PreparedRun { inner })
+            .map_err(|e| JsError::new(&e))
+    }
+
+    pub fn step(&mut self, prepared: &mut PreparedRun, id: &str) -> Result<String, JsError> {
+        self.install_progress();
+        let out = self.inner.step(&mut prepared.inner, id, &js_sys::Date::now);
+        stencil_core::progress::set_hook(None);
+        out.map(|r| r.to_string()).map_err(|e| JsError::new(&e))
+    }
+
+    fn install_progress(&self) {
         if let Some(f) = self.progress.clone() {
             stencil_core::progress::set_hook(Some(std::rc::Rc::new(move |label, frac| {
                 let _ = f.call2(
@@ -448,12 +509,6 @@ impl Engine {
                 );
             })));
         }
-        let out = self
-            .inner
-            .run(&graph, targets.as_deref(), &js_sys::Date::now)
-            .to_string();
-        stencil_core::progress::set_hook(None);
-        Ok(out)
     }
 
     /// The browser's clock and time zone, for the timestamps inside downloaded ZIPs.
@@ -477,12 +532,20 @@ impl Engine {
     }
 
     pub fn artifact(&self, key: &str, out: &str) -> Result<Vec<u8>, JsError> {
+        self.encoded_artifact(key, out)
+            .map(|artifact| artifact.bytes)
+    }
+
+    /// Encode once when both the MIME type and the bytes are needed.
+    pub fn encoded_artifact(&self, key: &str, out: &str) -> Result<EncodedArtifact, JsError> {
         let v = self
             .inner
             .value(key, out)
             .ok_or_else(|| JsError::new("artifact not found"))?;
         Self::stamp();
-        v.encode().map(|(_, b)| b).map_err(|e| JsError::new(&e))
+        v.encode()
+            .map(|(mime, bytes)| EncodedArtifact { mime, bytes })
+            .map_err(|e| JsError::new(&e))
     }
 
     /// The outlines of a result as DXF.
@@ -505,6 +568,19 @@ impl Engine {
             .value(key, out)
             .map(|v| v.info().to_string())
             .unwrap_or_default()
+    }
+
+    /// Includes panel metadata (cuts, palettes, layouts), not just graph ports.
+    pub fn output_names(&self, key: &str) -> Result<Vec<String>, JsError> {
+        self.inner
+            .output_names(key)
+            .map(|names| names.into_iter().map(str::to_owned).collect())
+            .ok_or_else(|| JsError::new("artifact not found"))
+    }
+
+    /// Estimated Rust output-cache allocations, not WASM linear memory or browser memory.
+    pub fn cache_stats(&self) -> String {
+        self.inner.cache_stats().to_string()
     }
 }
 

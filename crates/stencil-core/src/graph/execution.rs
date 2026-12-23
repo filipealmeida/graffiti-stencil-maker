@@ -12,33 +12,24 @@ use super::{
 use serde_json::{json, Map, Value as Json};
 use std::{collections::HashMap, rc::Rc};
 
-impl Engine {
-    /// Evaluates the graph, or only the ancestors of `targets`. `now` returns epoch milliseconds.
-    pub fn run(&mut self, graph: &Json, targets: Option<&[String]>, now: &dyn Fn() -> f64) -> Json {
-        let graph = &migrate(graph);
-        let defs: HashMap<&str, NodeDef> = catalogue().into_iter().map(|d| (d.id, d)).collect();
-        // `fresh` reports only what this call computed; otherwise every run would re-export all earlier results
-        self.fresh.clear();
-        let mut log: Vec<Json> = Vec::new();
-        let t0 = now();
-        let mut say = |level: &str, node: &str, ty: &str, msg: String, ms: Option<f64>| {
-            log.push(json!({"at": now(), "t": ((now() - t0) / 10.0).round() / 100.0, "level": level, "node": node, "type": ty, "msg": msg, "ms": ms}));
-        };
+/// One validated, migrated run. Retains evaluated inputs even if the bounded engine cache evicts them.
+/// Drop it to abandon a run; outputs already computed remain in the engine's normal cache.
+pub struct PreparedRun {
+    graph: Json,
+    defs: HashMap<&'static str, NodeDef>,
+    order: Vec<String>,
+    feeds: HashMap<(String, String), (String, String)>,
+    by_id: HashMap<String, usize>,
+    results: HashMap<String, Option<(String, Rc<Outputs>)>>,
+}
 
-        let order = match plan(graph, &defs, targets) {
-            Ok(o) => o,
-            Err(e) => {
-                return json!({"status": "error", "error": e, "nodes": {}, "log": log, "fresh": []})
-            }
-        };
-        let mut nodes_json = Map::new();
-        for n in graph["nodes"].as_array().into_iter().flatten() {
-            nodes_json.insert(
-                n["id"].as_str().unwrap_or("").to_string(),
-                json!({"state": "pending"}),
-            );
-        }
-        let feeds: HashMap<(String, String), (String, String)> = graph["edges"]
+impl PreparedRun {
+    pub fn new(graph: &Json, targets: Option<&[String]>) -> Result<Self, String> {
+        let graph = migrate(graph);
+        let defs: HashMap<_, _> = catalogue().into_iter().map(|d| (d.id, d)).collect();
+        let order = plan(&graph, &defs, targets)?;
+        let needed: std::collections::HashSet<_> = order.iter().map(String::as_str).collect();
+        let feeds = graph["edges"]
             .as_array()
             .into_iter()
             .flatten()
@@ -50,16 +41,130 @@ impl Engine {
                 ))
             })
             .collect();
-        let by_id: HashMap<&str, &Json> = graph["nodes"]
+        let by_id = graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| needed.contains(n["id"].as_str().unwrap()))
+            .map(|(i, n)| (n["id"].as_str().unwrap().to_string(), i))
+            .collect();
+        Ok(Self {
+            graph,
+            defs,
+            order,
+            feeds,
+            by_id,
+            results: HashMap::new(),
+        })
+    }
+
+    pub fn order(&self) -> &[String] {
+        &self.order
+    }
+
+    /// Scheduling metadata includes migrated nodes and only the selected targets' dependency closure.
+    pub fn schedule(&self) -> Json {
+        let needed: std::collections::HashSet<_> = self.order.iter().map(String::as_str).collect();
+        let nodes: Vec<_> = self.graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| needed.contains(n["id"].as_str().unwrap()))
+            .map(|n| json!({"id": n["id"], "type": n["type"]}))
+            .collect();
+        let edges: Vec<_> = self.graph["edges"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|n| Some((n["id"].as_str()?, n)))
+            .filter(|e| needed.contains(e["to"][0].as_str().unwrap()))
             .collect();
+        json!({"nodes": nodes, "edges": edges})
+    }
+}
 
-        let mut results: HashMap<String, Option<(String, Rc<Outputs>)>> = HashMap::new();
+impl Engine {
+    /// Evaluates the graph, or only the ancestors of `targets`. `now` returns epoch milliseconds.
+    pub fn run(&mut self, graph: &Json, targets: Option<&[String]>, now: &dyn Fn() -> f64) -> Json {
+        self.fresh.clear();
+        let mut prepared = match PreparedRun::new(graph, targets) {
+            Ok(p) => p,
+            Err(e) => {
+                return json!({"status": "error", "error": e, "nodes": {}, "log": [], "fresh": []})
+            }
+        };
+        let mut nodes_json = Map::new();
+        for n in prepared.graph["nodes"].as_array().into_iter().flatten() {
+            nodes_json.insert(
+                n["id"].as_str().unwrap_or("").to_string(),
+                json!({"state": "pending"}),
+            );
+        }
+        let t0 = now();
+        let mut log = Vec::new();
+        let order = prepared.order.clone();
+        self.evaluate(&mut prepared, &order, now, t0, &mut nodes_json, &mut log);
+        self.run_result(nodes_json, log)
+    }
+
+    /// Evaluates exactly one selected node. Parents must already have been stepped, in any topological order.
+    pub fn step(
+        &mut self,
+        prepared: &mut PreparedRun,
+        id: &str,
+        now: &dyn Fn() -> f64,
+    ) -> Result<Json, String> {
+        if !prepared.by_id.contains_key(id) {
+            return Err(format!("node '{id}' is not selected for this run"));
+        }
+        if prepared.results.contains_key(id) {
+            return Err(format!("node '{id}' was already evaluated"));
+        }
+        let node = &prepared.graph["nodes"][prepared.by_id[id]];
+        let def = &prepared.defs[node["type"].as_str().unwrap()];
+        for (port, _, _) in &def.inputs {
+            if let Some((src, _)) = prepared.feeds.get(&(id.to_string(), port.to_string())) {
+                if !prepared.results.contains_key(src) {
+                    return Err(format!("node '{id}' is waiting for '{src}'"));
+                }
+            }
+        }
+        self.fresh.clear();
+        let mut nodes = Map::new();
+        let mut log = Vec::new();
+        self.evaluate(
+            prepared,
+            &[id.to_string()],
+            now,
+            now(),
+            &mut nodes,
+            &mut log,
+        );
+        Ok(self.run_result(nodes, log))
+    }
+
+    fn evaluate(
+        &mut self,
+        prepared: &mut PreparedRun,
+        order: &[String],
+        now: &dyn Fn() -> f64,
+        t0: f64,
+        nodes_json: &mut Map<String, Json>,
+        log: &mut Vec<Json>,
+    ) {
+        let PreparedRun {
+            graph,
+            defs,
+            feeds,
+            by_id,
+            results,
+            ..
+        } = prepared;
+        let mut say = |level: &str, node: &str, ty: &str, msg: String, ms: Option<f64>| {
+            log.push(json!({"at": now(), "t": ((now() - t0) / 10.0).round() / 100.0, "level": level, "node": node, "type": ty, "msg": msg, "ms": ms}));
+        };
         for id in order {
-            let node = by_id[id.as_str()];
+            let node = &graph["nodes"][by_id[id]];
             let ty = node["type"].as_str().unwrap_or("");
             let def = &defs[ty];
             let params = clean_params(def, node.get("params"));
@@ -101,7 +206,7 @@ impl Engine {
             }
             if let Some(m) = problem {
                 say("error", &id, ty, m.clone(), None);
-                fail(&mut nodes_json, &mut results, m);
+                fail(nodes_json, results, m);
                 continue;
             }
             if matches!(
@@ -125,13 +230,13 @@ impl Engine {
             }) {
                 let m = "geometry-changing nodes cannot follow experimental hinges: transform, bridge, split, simplify and add hardware before hinging".to_string();
                 say("error", &id, ty, m.clone(), None);
-                fail(&mut nodes_json, &mut results, m);
+                fail(nodes_json, results, m);
                 continue;
             }
 
             let pj = Json::Object(params.0.clone()).to_string();
             let key = hash_hex(&[ty.as_bytes(), pj.as_bytes(), keys.join("|").as_bytes()]);
-            let cached = self.cache.get(&key).cloned();
+            let cached = self.cached_outputs(&key);
             let t1 = now();
             let vals = match cached {
                 Some(v) => Ok((v, true)),
@@ -140,7 +245,7 @@ impl Engine {
             match vals {
                 Err(msg) => {
                     say("error", &id, ty, msg.clone(), None);
-                    fail(&mut nodes_json, &mut results, msg);
+                    fail(nodes_json, results, msg);
                 }
                 Ok((vals, was_cached)) => {
                     let ms = (now() - t1).round();
@@ -173,6 +278,18 @@ impl Engine {
                 }
             }
         }
+    }
+
+    fn run_result(&self, mut nodes: Map<String, Json>, log: Vec<Json>) -> Json {
+        for node in nodes.values_mut() {
+            if let Some(key) = node["key"].as_str().map(str::to_owned) {
+                if let Some(outputs) = node["outputs"].as_object_mut() {
+                    for (out, state) in outputs {
+                        state["available"] = json!(self.value(&key, out).is_some());
+                    }
+                }
+            }
+        }
         let fresh: Vec<Json> = self
             .fresh
             .iter()
@@ -181,6 +298,6 @@ impl Engine {
                     .map(|v| json!({"key": k, "out": o, "kind": v.kind()}))
             })
             .collect();
-        json!({"status": "done", "nodes": nodes_json, "log": log, "fresh": fresh})
+        json!({"status": "done", "nodes": nodes, "log": log, "fresh": fresh})
     }
 }

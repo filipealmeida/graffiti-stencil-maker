@@ -724,6 +724,133 @@ test('a stalled run is abandoned by restarting the worker, and the next run stil
   await expect(page.getByRole('slider', { name: 'Working resolution' })).toHaveValue('13')
 })
 
+test('a fatal worker error discards a prepared run and replays images for the next run', async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = window as unknown as { __failPreparedRun?: boolean }
+    const Original = window.Worker
+    window.Worker = class extends Original {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options)
+        this.addEventListener('message', (event: MessageEvent<WorkerResponse>) => {
+          if (!state.__failPreparedRun || event.data.kind !== 'progress' || event.data.step.state.state !== 'running') return
+          state.__failPreparedRun = false
+          event.stopImmediatePropagation()
+          this.dispatchEvent(new MessageEvent('message', { data: {
+            kind: 'error', id: event.data.id, fatal: true, error: 'Test engine crash; run again.',
+          } satisfies WorkerResponse }))
+        })
+      }
+    }
+  })
+  await open(page)
+  await page.locator('.react-flow__node').first().dispatchEvent('click')
+  const workers = await page.evaluate(() => (window as unknown as { __workers: number }).__workers)
+  await page.evaluate(() => { (window as unknown as { __failPreparedRun: boolean }).__failPreparedRun = true })
+  await setSlider(page, 99)
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __workers: number }).__workers)).toBeGreaterThan(workers)
+  await setSlider(page, 13)
+  await settled(page)
+  await expect(page.getByRole('slider', { name: 'Working resolution' })).toHaveValue('13')
+})
+
+test('a split helper keeps its budget and source after a crash or forced stop', async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = window as unknown as {
+      __failHelper: boolean
+      __holdHelper: boolean
+      __helperHeld: boolean
+      __helpers: { threads?: number; runs: number }[]
+    }
+    state.__helpers = []
+    const records = new WeakMap<Worker, { threads?: number; runs: number }>()
+    const Original = window.Worker
+    window.Worker = class extends Original {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options)
+        if (options?.name !== 'stencil-helper') return
+        const helper = { threads: undefined as number | undefined, runs: 0 }
+        state.__helpers.push(helper)
+        records.set(this, helper)
+        let held: number | undefined
+        this.addEventListener('message', (event: MessageEvent<WorkerResponse>) => {
+          const m = event.data
+          if (m.id === -100 && m.kind === 'result' && m.op === 'threads') helper.threads = m.ok.n
+          if (m.id === held) return event.stopImmediatePropagation()
+          if (state.__holdHelper && m.kind === 'progress' && m.step.state.state === 'running') {
+            state.__holdHelper = false
+            state.__helperHeld = true
+            held = m.id
+            return
+          }
+          if (!state.__failHelper || m.kind !== 'progress' || m.step.state.state !== 'running') return
+          state.__failHelper = false
+          event.stopImmediatePropagation()
+          this.dispatchEvent(new MessageEvent('message', { data: {
+            kind: 'error', id: m.id, fatal: true, error: 'Test helper crash; run again.',
+          } satisfies WorkerResponse }))
+        })
+        this.postMessage({ id: -100, op: 'threads' })
+      }
+      postMessage(message: WorkerRequest, transfer?: Transferable[]) {
+        const helper = records.get(this)
+        if (message.op === 'run' && helper) helper.runs++
+        super.postMessage(message, transfer ?? [])
+      }
+    }
+  })
+  const circles = Array.from({ length: 24 }, (_, i) =>
+    `<circle cx="${20 + (i % 6) * 32}" cy="${20 + Math.floor(i / 6) * 32}" r="9"/>`).join('')
+  const image = `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="136"><rect width="200" height="136" fill="white"/><g fill="black">${circles}</g></svg>`
+  const defs = [
+    ['src', 'source', { image_id: 'picture', resolution: 2000 }], ['thr', 'threshold', {}],
+    ['ma', 'morphology', { op: 'open', radius: 9 }], ['mb', 'morphology', { op: 'open', radius: 16 }],
+    ['sta', 'stencil', { width_mm: 100 }], ['stb', 'stencil', { width_mm: 110 }],
+    ['bra', 'bridges', {}], ['brb', 'bridges', {}],
+  ] as const
+  const links = [
+    ['src', 'image', 'thr', 'image'], ['thr', 'mask', 'ma', 'mask'], ['thr', 'mask', 'mb', 'mask'],
+    ['ma', 'mask', 'sta', 'mask'], ['mb', 'mask', 'stb', 'mask'],
+    ['sta', 'solid', 'bra', 'body'], ['stb', 'solid', 'brb', 'body'],
+  ]
+  if (process.env.STENCIL_SINGLE_ENGINE === '1') await page.route('**/pkg-mt/**', (route) => route.abort())
+  await page.goto('/')
+  await page.locator('#open-project').setInputFiles({
+    name: 'split.stencil.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({
+      version: 2,
+      graph: {
+        nodes: defs.map(([id, type, params], i) => ({ id, type: 'studio', position: { x: (i % 4) * 300, y: Math.floor(i / 4) * 300 }, data: { type, params } })),
+        edges: links.map(([source, sourceHandle, target, targetHandle]) => ({ id: `${source}-${target}`, source, sourceHandle, target, targetHandle })),
+      },
+      images: { picture: { name: 'holes.svg', base64: Buffer.from(image).toString('base64') } },
+    })),
+  })
+  await settled(page)
+  await page.evaluate(() => { (window as unknown as { __failHelper: boolean }).__failHelper = true })
+  await page.getByRole('button', { name: 'Rerun' }).click()
+  await expect(page.locator('.status')).toContainText('Test helper crash', { timeout: 60_000 })
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __helpers: unknown[] }).__helpers.length)).toBe(2)
+  await page.getByRole('button', { name: 'Rerun' }).click()
+  await expect(page.locator('.status')).toHaveText('ready', { timeout: 60_000 })
+  await settled(page)
+  const helpers = await page.evaluate(() => (window as unknown as { __helpers: { threads?: number; runs: number }[] }).__helpers)
+  expect(helpers[1].runs).toBeGreaterThan(0)
+  expect(helpers[1].threads).toBe(helpers[0].threads)
+  expect(helpers[1].threads).toBeGreaterThanOrEqual(1)
+  await page.evaluate(() => { (window as unknown as { __holdHelper: boolean }).__holdHelper = true })
+  await page.getByRole('button', { name: 'Rerun' }).click()
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __helperHeld: boolean }).__helperHeld), { timeout: 60_000 }).toBe(true)
+  await page.getByRole('button', { name: 'Stop processing' }).click()
+  await expect(page.locator('.status')).toContainText('stopped')
+  await page.getByRole('button', { name: 'Rerun' }).click()
+  await expect(page.locator('.status')).toHaveText('ready', { timeout: 60_000 })
+  await settled(page)
+  const restarted = await page.evaluate(() => (window as unknown as { __helpers: { threads?: number; runs: number }[] }).__helpers)
+  expect(restarted).toHaveLength(3)
+  expect(restarted[2].threads).toBe(helpers[0].threads)
+  expect(restarted[2].runs).toBeGreaterThan(0)
+})
+
 test('undo returns to the previous value', async ({ page }) => {
   await open(page)
   await page.locator('.react-flow__node').first().dispatchEvent('click')
@@ -2120,6 +2247,7 @@ test('Save as opens the picker on every click and Save reuses the last successfu
     })
   })
   await open(page, null)
+  await expect(page.locator('.react-flow__node').first()).toBeVisible()
   await page.getByLabel('Project name').fill('My Wall')
   const saveAs = async () => {
     await page.getByRole('button', { name: /Project/ }).click()

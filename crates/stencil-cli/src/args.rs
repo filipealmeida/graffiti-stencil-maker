@@ -195,4 +195,6 @@ pub(crate) struct Args {
     /// gets one subfolder per run, plus summary.csv
     #[arg(long, value_name = "NODE.PARAM=a,b,c")]
     pub(crate) sweep: Vec<String>,
+    #[arg(long, hide = true)]
+    pub(crate) sweep_worker: bool,
 }

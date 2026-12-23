@@ -65,8 +65,14 @@ Options that only apply to `--project`:
 - `--batch DIR` runs the project once for every picture in DIR (png, jpg, bmp, svg); `--sweep NODE.PARAM=a,b,c`
   (repeatable, combinations are all run) runs it once for every value. With either, `-o` names a folder that gets one
   subfolder per run (STLs, ZIP and `report.json`) and a `summary.csv` (run, status, verdict, findings, seam step, paint under blocks, seconds). The
-  report JSON also has a `metrics` object with those numbers, and a sweep names the run with the fewest seam steps. Each
-  run is a separate process, so one failing run does not stop the rest; the exit code is non-zero if any failed.
+  report JSON also has a `metrics` object with those numbers, and a sweep names the run with the fewest seam steps.
+  Multi-combination sweeps use a supervised worker to reuse unchanged graph results. Every combination reloads its
+  input/project, picture override and required fonts into a fresh engine; reuse is allowed only when all registered
+  asset bytes match, and node parameters and dependency keys still have to match. SVGs with linked image files run
+  cold because those files can change independently. Reports keep the same format, with actual cache hits in
+  `timing[].cached`. A failing worker is discarded and the next combination starts a fresh process; one failing run
+  does not stop the rest, and the exit code is non-zero if any failed. Batch-only and single-combination runs retain
+  separate processes.
   Other flags (`--set`, `--strict`, `--threads`) apply to every run.
 
 ```sh

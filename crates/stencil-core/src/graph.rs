@@ -10,6 +10,7 @@ use types::Outputs;
 mod cache;
 mod engine;
 mod execution;
+pub(crate) mod memory;
 mod params;
 mod reporting;
 mod serialization;
@@ -29,6 +30,7 @@ mod roll_up;
 
 pub use catalogue::node_types;
 pub use engine::Engine;
+pub use execution::PreparedRun;
 pub use params::P;
 pub use types::{Art, Layer, Mask, Parts, RgbImage, Solid, Value};
 

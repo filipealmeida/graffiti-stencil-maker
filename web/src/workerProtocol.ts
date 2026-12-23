@@ -1,5 +1,7 @@
 import type { ImageInfo, ModelInfo, NodeRun, NodeType } from './api'
 
+export const ARTIFACT_KEY_LIMIT = 48
+
 export interface WorkerRequests {
   types: { op: 'types' }
   image: { op: 'image'; bytes: ArrayBuffer }
@@ -9,11 +11,13 @@ export interface WorkerRequests {
   modelrepair: { op: 'modelrepair'; modelId: string; format: string; action: string; tolerance: number }
   has: { op: 'has'; imageId: string }
   imageinfo: { op: 'imageinfo'; imageId: string; resolution: number }
-  run: { op: 'run'; graph: string; targets: string; costs?: Record<string, number> }
+  // Omitted: fresh only. Snapshot: restore missing blobs. Null: restore all (concurrent/interrupted streams).
+  run: { op: 'run'; graph: string; targets: string; costs?: Record<string, number>; knownArtifacts?: string[] | null }
   part: { op: 'part'; key: string; out: string; name: string }
   dxf: { op: 'dxf'; key: string; out: string }
   cancel: { op: 'cancel' }
   threads: { op: 'threads' }
+  cachestats: { op: 'cachestats' }
   font: { op: 'font'; name: string; bytes: ArrayBuffer }
   hasfont: { op: 'hasfont'; name: string }
 }
@@ -32,6 +36,7 @@ export interface WorkerResults {
   dxf: Uint8Array<ArrayBuffer>
   cancel: undefined
   threads: { n: number; why: string; version: string }
+  cachestats: { entries: number; estimated_bytes: number; budget_bytes: number; entry_limit: number; hits: number; misses: number; evictions: number }
   font: boolean
   hasfont: boolean
 }

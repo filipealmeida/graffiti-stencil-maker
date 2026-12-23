@@ -50,6 +50,8 @@ files and unsupported versions show an error. Browser recovery drafts use the sa
 The page and engine worker share their request, result, progress, and error types in
 `web/src/workerProtocol.ts`.
 
+For repeatable CLI and studio graph timings, see [PERFORMANCE.md](PERFORMANCE.md).
+
 ## Features
 
 - Raster and direct polygon-vector stencil generation, with Closest, Spread and Aligned island bridges and watertightness checks.

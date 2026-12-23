@@ -1245,6 +1245,26 @@ pub fn build(l: &Layout, m: &Method) -> Result<Built, String> {
 }
 
 impl Layout {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        use crate::graph::memory::{shapes_bytes, vec_bytes};
+        std::mem::size_of_val(self)
+            + vec_bytes(&self.xs)
+            + vec_bytes(&self.ys)
+            + vec_bytes(&self.pockets)
+            + vec_bytes(&self.pocket_auto_u)
+            + vec_bytes(&self.auto_xs)
+            + vec_bytes(&self.auto_ys)
+            + vec_bytes(&self.cover.paint)
+            + match &self.source {
+                Source::Raster { paint, .. } => vec_bytes(paint),
+                Source::Vector(s) => shapes_bytes(s),
+            }
+            + self
+                .art
+                .get()
+                .map_or(0, |p| vec_bytes(p) + p.iter().map(vec_bytes).sum::<usize>())
+    }
+
     /// Select slide-in joints and remove the parallel rod reservations, including raster blocks.
     pub fn set_hinge(&mut self, hp: crate::hinge::Params) -> Result<(), String> {
         if hp.axis > 1 {

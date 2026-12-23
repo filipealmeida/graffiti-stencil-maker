@@ -5,6 +5,7 @@ import { plan, splitPlan } from './plan'
 import { parseProject } from './projectSchema'
 import { aiImageType, imageSourceGraph } from './aiImage'
 import type { WorkerCommand, WorkerRequests, WorkerResults, WorkerResponse, WorkerStep, WorkerLog } from './workerProtocol'
+import { ARTIFACT_KEY_LIMIT } from './workerProtocol'
 
 export interface ParamDef {
   name: string
@@ -65,11 +66,11 @@ type Info = Record<string, any>
 interface Eng {
   w: Worker
   active: { id: number; since: number | null } | null
-  // after a (re)start the worker must be given the pictures and fonts again before it can run anything
-  warm: Promise<unknown> | null
+  assets: Map<string, Promise<void>>
 }
 const engines: (Eng | null)[] = [null, null]
 let seq = 0
+let runGeneration = 0
 const pending = new Map<number, { ok: (v: unknown) => void; err: (e: Error) => void; step?: (s: WorkerStep) => void; eng: number; op: WorkerCommand['op'] }>()
 
 /** A node that has been computing this long (ms) is worth a worker restart; shorter ones finish on their own and keep the cache. */
@@ -77,15 +78,18 @@ export const HARD_CANCEL_MS = 300
 
 function engine(i: number): Eng {
   if (engines[i]) return engines[i]!
-  const w = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' })
-  const e: Eng = { w, active: null, warm: null }
+  const w = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module', name: i === 1 ? 'stencil-helper' : 'stencil-primary' })
+  const e: Eng = { w, active: null, assets: new Map() }
   engines[i] = e
   w.onmessage = (ev: MessageEvent<WorkerResponse>) => {
     const m = ev.data
     const p = pending.get(m.id)
     if (!p || p.eng !== i) return
     if (m.kind === 'progress') {
-      if (e.active && e.active.id === m.id) e.active.since = m.step.state.state === 'running' ? Date.now() : null
+      if (e.active && e.active.id === m.id) {
+        if (m.step.state.state === 'running') e.active.since ??= Date.now()
+        else e.active.since = null
+      }
       return p.step?.(m.step)
     }
     if (e.active?.id === m.id) e.active = null
@@ -94,15 +98,10 @@ function engine(i: number): Eng {
     else if (m.op !== p.op) p.err(new Error('Unexpected engine response'))
     else p.ok(m.ok)
     if (m.kind === 'error' && m.fatal) {
-      // the crashed module cannot be reused: replace the worker and hand it the pictures again
+      // The replacement restores only what its next operation needs.
       dropEngine(i, new Error('The engine crashed and was restarted; run again.'))
-      const n = engine(i)
-      n.warm = replay(i).finally(() => { n.warm = null })
+      engine(i)
     }
-  }
-  if (i > 0) {
-    // a fresh helper engine needs the session's pictures and fonts before it can compute anything
-    e.warm = replay(i).finally(() => { e.warm = null })
   }
   return e
 }
@@ -134,22 +133,69 @@ function callOn<M extends WorkerCommand>(i: number, msg: M, transfer: Transferab
 
 const call = <M extends WorkerCommand>(msg: M, transfer: Transferable[] = [], step?: (s: WorkerStep) => void) => callOn(0, msg, transfer, step)
 
-/** Sends the message to every live engine (pictures and fonts must exist everywhere). */
-async function broadcast<M extends Omit<WorkerRequests['image'], 'bytes'> | Omit<WorkerRequests['model'], 'bytes'> | Omit<WorkerRequests['font'], 'bytes'>>(msg: M, bytes: ArrayBuffer): Promise<WorkerResults[M['op']]> {
-  const command = (): WorkerRequests[M['op']] => ({ ...msg, bytes: bytes.slice(0) }) as unknown as WorkerRequests[M['op']]
-  const first = await callOn(0, command())
-  for (let i = 1; i < engines.length; i++) if (engines[i]) await callOn(i, command())
-  return first
+function currentEngine(i: number, e: Eng) {
+  if (engines[i] !== e) throw new Error('superseded')
 }
 
-/** Hands engine `i` every stored picture and loaded font, as after a restart. */
-async function replay(i: number) {
-  const keys = (await idb('readonly', (s) => s.getAllKeys())) as string[]
-  for (const k of keys) {
-    const img = (await idb('readonly', (s) => s.get(k))) as StoredImage | undefined
-    if (img) await callOn(i, img.modelFormat ? { op: 'model', format: img.modelFormat, bytes: img.bytes.slice(0) } : { op: 'image', bytes: img.bytes.slice(0) })
+/** Coalesces concurrent inspections/runs; failures can be retried, and replacements have their own map. */
+function ensureAsset(i: number, key: string, load: (e: Eng) => Promise<void>): Promise<void> {
+  const e = engine(i)
+  const existing = e.assets.get(key)
+  if (existing) return existing
+  const ready = load(e).then(() => { currentEngine(i, e) }).catch((error: unknown) => {
+    e.assets.delete(key)
+    throw error
+  })
+  e.assets.set(key, ready)
+  return ready
+}
+
+function ensureStored(i: number, id: string, kind: 'image' | 'model') {
+  return ensureAsset(i, `${kind}:${id}`, async (e) => {
+    const stored = await api.storedImage(id)
+    currentEngine(i, e)
+    if (!stored) throw new Error(`The ${kind} '${id}' is no longer stored in this browser: open it again or import the project containing it.`)
+    if (Boolean(stored.modelFormat) !== (kind === 'model')) throw new Error(`The stored asset '${id}' is not ${kind === 'image' ? 'an image' : 'a model'}.`)
+    const bytes = stored.bytes
+    const got = await callOn(i, stored.modelFormat ? { op: 'model', format: stored.modelFormat, bytes } : { op: 'image', bytes }, [bytes])
+    if (got.id !== id) throw new Error(`The stored ${kind} '${id}' does not match its contents: open it again.`)
+  })
+}
+
+function ensureFont(i: number, name: string) {
+  return ensureAsset(i, `font:${name}`, async (e) => {
+    const bytes = (await readFont(name)).slice(0)
+    currentEngine(i, e)
+    await callOn(i, { op: 'font', name, bytes }, [bytes])
+  })
+}
+
+async function restoreGraph(i: number, graph: GraphJson, targets: string[] | undefined, checkRun: () => void) {
+  const e = engine(i)
+  const order = plan(graph.nodes, graph.edges, targets ?? null)
+  // Let the engine report invalid graphs; there is no executable asset schedule.
+  if (!order) return
+  const needed = new Set(order)
+  for (const n of graph.nodes) {
+    checkRun()
+    currentEngine(i, e)
+    if (!needed.has(n.id)) continue
+    if (n.type === 'source' && n.params.image_id) await ensureStored(i, String(n.params.image_id), 'image')
+    if (n.type === 'mesh_import' && n.params.model_id) await ensureStored(i, String(n.params.model_id), 'model')
+    if (n.type === 'text' && n.params.system_font) await ensureFont(i, String(n.params.system_font))
   }
-  for (const [name, bytes] of fontBytes) await callOn(i, { op: 'font', name, bytes: bytes.slice(0) })
+}
+
+/** Validate new uploads on the primary; helpers load them only if assigned a dependent target. */
+function registerAsset(msg: Omit<WorkerRequests['image'], 'bytes'>, bytes: ArrayBuffer): Promise<WorkerResults['image']>
+function registerAsset(msg: Omit<WorkerRequests['model'], 'bytes'>, bytes: ArrayBuffer): Promise<WorkerResults['model']>
+async function registerAsset(msg: Omit<WorkerRequests['image'], 'bytes'> | Omit<WorkerRequests['model'], 'bytes'>, bytes: ArrayBuffer) {
+  const e = engine(0)
+  const copy = bytes.slice(0)
+  const info = await callOn(0, { ...msg, bytes: copy }, [copy])
+  currentEngine(0, e)
+  e.assets.set(`${msg.op}:${info.id}`, Promise.resolve())
+  return info
 }
 
 // how long each node took when it last computed (cache hits don't count): the worker runs quick nodes first
@@ -194,15 +240,13 @@ function heldBy(i: number, id: string, sigs: Map<string, string>, parents: Map<s
  * `force` replaces it whenever a node is computing, however short that has been going on.
  */
 function stopRun(force = false) {
+  runGeneration++
   for (let i = 0; i < engines.length; i++) {
     const e = engines[i]
     if (!e || !e.active) continue
     if (e.active.since !== null && (force || Date.now() - e.active.since > HARD_CANCEL_MS)) {
       dropEngine(i, new Error('superseded'))
-      if (i === 0) {
-        const n = engine(0)
-        n.warm = replay(0).finally(() => { n.warm = null })
-      }
+      if (i === 0) engine(0)
     } else e.w.postMessage({ id: ++seq, op: 'cancel' } satisfies import('./workerProtocol').WorkerRequest)
   }
 }
@@ -210,15 +254,18 @@ function stopRun(force = false) {
 /** What the engine workers are doing right now, for the performance overlay. */
 export const engineStatus = () => ({ workers: engines.filter(Boolean).length, busy: pending.size > 0 })
 
+/** Per-engine estimates only; excludes browser blobs, uploads, working sets and allocator capacity. */
+export const engineCacheStats = () => Promise.all(engines.flatMap((e, i) =>
+  e ? [callOn(i, { op: 'cachestats' }).then((cache) => ({ engine: i, ...cache }))] : []))
+
 // Results live in the browser: artifacts are blobs, infos are cached JSON.
 const blobs = new Map<string, string>()
-const MAX_LIVE_KEYS = 48
 const liveKeys: string[] = []
 function retain(key: string) {
   const at = liveKeys.indexOf(key)
   if (at >= 0) liveKeys.splice(at, 1)
   liveKeys.push(key)
-  while (liveKeys.length > MAX_LIVE_KEYS) {
+  while (liveKeys.length > ARTIFACT_KEY_LIMIT) {
     const old = liveKeys.shift()!
     for (const k of [...blobs.keys()]) if (k.startsWith(`${old}/`)) { URL.revokeObjectURL(blobs.get(k)!); blobs.delete(k) }
     for (const k of [...infos.keys()]) if (k.startsWith(`${old}/`)) infos.delete(k)
@@ -238,9 +285,10 @@ function db(): Promise<IDBDatabase> {
 async function idb<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const d = await db()
   return new Promise((ok, err) => {
-    const r = f(d.transaction('images', mode).objectStore('images'))
-    r.onsuccess = () => ok(r.result)
-    r.onerror = () => err(r.error)
+    const tx = d.transaction('images', mode)
+    const r = f(tx.objectStore('images'))
+    tx.oncomplete = () => { d.close(); ok(r.result) }
+    tx.onabort = tx.onerror = () => { d.close(); err(tx.error ?? r.error) }
   })
 }
 
@@ -263,7 +311,7 @@ const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)).bu
 
 /** Fonts installed on this computer, through the browser's Local Font Access API (Chromium; asks permission once). */
 interface LocalFont { postscriptName: string; fullName: string; family: string; style: string; blob: () => Promise<Blob> }
-const fontBytes = new Map<string, ArrayBuffer>()
+const fontBytes = new Map<string, Promise<ArrayBuffer>>()
 let localFonts: LocalFont[] | null = null
 async function listFonts(): Promise<LocalFont[]> {
   const q = (window as any).queryLocalFonts as (() => Promise<LocalFont[]>) | undefined
@@ -271,13 +319,19 @@ async function listFonts(): Promise<LocalFont[]> {
   if (!localFonts) localFonts = await q.call(window)
   return localFonts
 }
-async function loadFont(name: string) {
-  if (!fontBytes.has(name)) {
+function readFont(name: string): Promise<ArrayBuffer> {
+  const existing = fontBytes.get(name)
+  if (existing) return existing
+  const ready = (async () => {
     const f = (await listFonts()).find((x) => x.postscriptName === name)
     if (!f) throw new Error(`The font '${name}' is not installed on this computer.`)
-    fontBytes.set(name, await (await f.blob()).arrayBuffer())
-  }
-  await broadcast({ op: 'font', name }, fontBytes.get(name)!)
+    return (await f.blob()).arrayBuffer()
+  })().catch((error: unknown) => {
+    fontBytes.delete(name)
+    throw error
+  })
+  fontBytes.set(name, ready)
+  return ready
 }
 
 /** Registers a step's artifacts: blob URLs, infos, costs, and which engine holds the result. */
@@ -288,7 +342,12 @@ function absorb(eng: number, s: WorkerStep) {
     const prev = blobs.get(`${a.key}/${a.out}`)
     if (prev) URL.revokeObjectURL(prev)
     if (a.bytes.length) blobs.set(`${a.key}/${a.out}`, URL.createObjectURL(new Blob([a.bytes as BlobPart], { type: a.mime })))
-    for (const [name, bytes] of Object.entries<Uint8Array>(a.parts)) blobs.set(`${a.key}/${a.out}/${name}`, URL.createObjectURL(new Blob([bytes as BlobPart], { type: name.endsWith('.svg') ? 'image/svg+xml' : name.endsWith('.dxf') ? 'image/vnd.dxf' : 'model/stl' })))
+    for (const [name, bytes] of Object.entries<Uint8Array>(a.parts)) {
+      const key = `${a.key}/${a.out}/${name}`
+      const previous = blobs.get(key)
+      if (previous) URL.revokeObjectURL(previous)
+      blobs.set(key, URL.createObjectURL(new Blob([bytes as BlobPart], { type: name.endsWith('.svg') ? 'image/svg+xml' : name.endsWith('.dxf') ? 'image/vnd.dxf' : 'model/stl' })))
+    }
     if (a.info) infos.set(`${a.key}/${a.out}`, a.info)
     keyOwners.set(a.key, eng)
   }
@@ -301,14 +360,17 @@ export const api = {
   async systemFonts() {
     return (await listFonts()).map((f) => ({ name: f.postscriptName, label: f.fullName || f.postscriptName, family: f.family })).sort((x, y) => x.label.localeCompare(y.label))
   },
-  useFont: loadFont,
+  useFont: (name: string) => ensureFont(0, name),
   canListFonts: () => typeof (window as any).queryLocalFonts === 'function',
   nodeTypes: async () => [...await call({ op: 'types' }), aiImageType],
   threads: () => call({ op: 'threads' }),
-  imageInfo: (imageId: string, resolution: number) => call({ op: 'imageinfo', imageId, resolution }),
+  async imageInfo(imageId: string, resolution: number) {
+    await ensureStored(0, imageId, 'image')
+    return call({ op: 'imageinfo', imageId, resolution })
+  },
   async upload(f: File) {
     const bytes = await f.arrayBuffer()
-    const info = await broadcast({ op: 'image' }, bytes)
+    const info = await registerAsset({ op: 'image' }, bytes)
     await idb('readwrite', (s) => s.put({ name: f.name, bytes } satisfies StoredImage, info.id))
     return { ...info, name: f.name }
   },
@@ -317,13 +379,20 @@ export const api = {
     if (format !== 'stl' && format !== 'obj') throw new Error('Unsupported model format: use STL or triangulated OBJ.')
     if (f.size > 100 * 1024 * 1024) throw new Error('The model file is larger than 100 MB.')
     const bytes = await f.arrayBuffer()
-    const info = await broadcast({ op: 'model', format }, bytes)
+    const info = await registerAsset({ op: 'model', format }, bytes)
     await idb('readwrite', (s) => s.put({ name: f.name, bytes, modelFormat: format } satisfies StoredImage, info.id))
     return { ...info, name: f.name, format }
   },
-  modelInfo: (modelId: string, format: string) => call({ op: 'modelinfo', modelId, format }),
-  modelPreview: (modelId: string, format: string) => call({ op: 'modelpreview', modelId, format }),
+  async modelInfo(modelId: string, format: string) {
+    await ensureStored(0, modelId, 'model')
+    return call({ op: 'modelinfo', modelId, format })
+  },
+  async modelPreview(modelId: string, format: string) {
+    await ensureStored(0, modelId, 'model')
+    return call({ op: 'modelpreview', modelId, format })
+  },
   async repairModel(modelId: string, format: string, action: string, tolerance: number) {
+    await ensureStored(0, modelId, 'model')
     const bytes = await call({ op: 'modelrepair', modelId, format, action, tolerance })
     const source = await api.storedImage(modelId)
     if (!source) throw new Error('The original model is no longer stored: open it again before repairing.')
@@ -331,10 +400,6 @@ export const api = {
   },
   async storedImage(id: string) {
     return (await idb('readonly', (s) => s.get(id))) as StoredImage | undefined
-  },
-  /** Gives every engine every image kept from earlier sessions. */
-  async restoreImages() {
-    for (let i = 0; i < engines.length; i++) if (i === 0 || engines[i]) await replay(i)
   },
   /**
    * Starts a run, which evaluates node by node and reports each one through `onStep` as it finishes.
@@ -354,14 +419,10 @@ export const api = {
       })
     }
     graph = imageSourceGraph(graph)
+    const interrupted = engines.some((e) => e?.active)
     stopRun()
-    const e0 = engine(0)
-    if (e0.warm) await e0.warm
-    // a project that names a system font needs it in the engine; try quietly, a missing font shows up as the node's error
-    for (const n of graph.nodes ?? []) {
-      const name = n.type === 'text' ? String(n.params?.system_font ?? '') : ''
-      if (name && !fontBytes.has(name)) await loadFont(name).catch(() => {})
-    }
+    const mine = runGeneration
+    const checkRun = () => { if (mine !== runGeneration) throw new Error('superseded') }
     const graphText = JSON.stringify(graph)
     const gNodes = (graph.nodes ?? []).map((n) => ({ id: n.id, type: n.type }))
     const order = plan(gNodes, graph.edges ?? [], targets ?? null, costs)
@@ -380,14 +441,16 @@ export const api = {
     }
     const split = order && (window as any).__noSplit !== true ? splitPlan(graph.edges ?? [], order, costs, extra) : null
     if (!split) {
-      return await callOn(0, { op: 'run', graph: graphText, targets: targets ? JSON.stringify(targets) : '', costs }, [], (s) => {
+      await restoreGraph(0, graph, targets, checkRun)
+      checkRun()
+      return await callOn(0, { op: 'run', graph: graphText, targets: targets ? JSON.stringify(targets) : '', costs, knownArtifacts: interrupted ? null : [...liveKeys] }, [], (s) => {
         absorb(0, s)
         record(0, s)
         onStep({ node: s.node, state: s.state, n: s.n, total: s.total, log: s.log.map(logLine) })
       })
     }
-    const e1 = engine(1)
-    if (e1.warm) await e1.warm
+    await Promise.all([0, 1].map((i) => restoreGraph(i, graph, split.targets[i], checkRun)))
+    checkRun()
     // each engine computes what its targets need in its own cache; a node shared by both is reported by its owner only
     const done = new Set<string>()
     const total = order!.length
@@ -400,10 +463,11 @@ export const api = {
     }
     try {
       const [r0, r1] = await Promise.all([0, 1].map((i) =>
-        callOn(i, { op: 'run', graph: graphText, targets: JSON.stringify(split.targets[i]), costs }, [], stepOf(i))))
+        // Concurrent streams cannot predict each other's browser-blob evictions.
+        callOn(i, { op: 'run', graph: graphText, targets: JSON.stringify(split.targets[i]), costs, knownArtifacts: null }, [], stepOf(i))))
       return r0.status === 'error' ? r0 : r1
     } catch (err) {
-      stopRun()
+      if (mine === runGeneration) stopRun()
       throw err
     }
   },
@@ -441,13 +505,13 @@ export const api = {
     const remap = new Map<string, string>()
     for (const [id, img] of Object.entries<{ name: string; base64: string }>(p.images ?? {})) {
       const bytes = unb64(img.base64)
-      const got = await broadcast({ op: 'image' }, bytes)
+      const got = await registerAsset({ op: 'image' }, bytes)
       remap.set(id, got.id)
       await idb('readwrite', (s) => s.put({ name: img.name, bytes } satisfies StoredImage, got.id))
     }
     for (const [id, model] of Object.entries<{ name: string; base64: string; format: string }>(p.models ?? {})) {
       const bytes = unb64(model.base64)
-      const got = await broadcast({ op: 'model', format: model.format }, bytes)
+      const got = await registerAsset({ op: 'model', format: model.format }, bytes)
       remap.set(id, got.id)
       await idb('readwrite', (s) => s.put({ name: model.name, bytes, modelFormat: model.format } satisfies StoredImage, got.id))
     }

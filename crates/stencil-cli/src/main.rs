@@ -7,7 +7,6 @@ mod studio;
 
 use args::Args;
 use clap::Parser;
-use std::time::Instant;
 use stencil_core::graph::Engine;
 
 /// Local time zone offset in seconds, from `date +%z` (+0100); 0 (UTC) if it cannot be read.
@@ -38,6 +37,10 @@ fn main() {
     }
 
     let a = Args::parse();
+    if a.sweep_worker {
+        execution::sweep_worker();
+        return;
+    }
     if let Some(node) = &a.list_params {
         output::list_params(node, &a.params_format);
         return;
@@ -55,12 +58,7 @@ fn main() {
         return;
     }
 
-    stencil_core::init_threads(a.threads);
-    let t = Instant::now();
-    let mut engine = Engine::new();
-    let (mut graph, stem, dir) = graph::load_input(&a, &mut engine);
-    let result = execution::run(&a, &mut engine, &mut graph, t);
-    output::write_outputs(&a, &engine, &graph, &result, &stem, &dir, t);
+    execution::run_one(&a, None);
 }
 
 pub(crate) fn fail(msg: &str) -> ! {

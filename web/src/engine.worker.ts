@@ -1,5 +1,8 @@
 import type { Engine } from '../pkg/stencil_wasm.js'
 import { plan, type GEdge, type GNode } from './plan'
+import { engineThreadBudget } from './threadBudget'
+import { ARTIFACT_KEY_LIMIT } from './workerProtocol'
+import { ProgressBatch } from './progressBatch'
 
 import type { Artifact, ArtifactInfo, EngineRunResult, WorkerLog, WorkerRequest, WorkerResponse, WorkerResults, WorkerStep, WorkerSuccess } from './workerProtocol'
 
@@ -13,14 +16,11 @@ let engine: Engine | null = null
 let threads = 1
 let why = 'threaded build not tried'
 
-/** Half of the cores, and always at least one left free for the page and the rest of the machine. */
-const budget = (cores: number) => Math.max(1, Math.min(Math.floor(cores / 2), cores - 1))
-
 // The threaded build needs shared memory, which only a cross-origin isolated page may use; otherwise (or if the
 // pool cannot start) the single-threaded build runs the same engine.
 const ready = (async () => {
-  const n = budget(navigator.hardwareConcurrency || 1)
-  if (n < 2) why = 'too few cores to share with the page'
+  const n = engineThreadBudget(navigator.hardwareConcurrency || 1, self.name === 'stencil-helper')
+  if (n < 2) why = 'thread budget is one'
   else if (!self.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined') why = 'page is not cross-origin isolated (needs COOP/COEP headers)'
   else {
     try {
@@ -43,13 +43,13 @@ const ready = (async () => {
   engine = new st.Engine()
 })()
 
-function collect(result: EngineRunResult): Artifact[] {
+function collect(outputs: { key: string; out: string }[]): Artifact[] {
   const e = engine!
   const out: Artifact[] = []
-  for (const f of result.fresh ?? []) {
-    let mime = ''
-    let bytes: Uint8Array<ArrayBuffer> = new Uint8Array(0)
-    try { mime = e.mime(f.key, f.out); bytes = e.artifact(f.key, f.out) as Uint8Array<ArrayBuffer> } catch { /* parts with several files have no single file */ }
+  for (const f of outputs) {
+    const artifact = e.encoded_artifact(f.key, f.out)
+    const mime = artifact.mime
+    const bytes = artifact.into_bytes() as Uint8Array<ArrayBuffer>
     const infoText = e.info(f.key, f.out)
     const info: ArtifactInfo | null = infoText ? JSON.parse(infoText) : null
     const parts: Record<string, Uint8Array<ArrayBuffer>> = {}
@@ -63,6 +63,8 @@ function collect(result: EngineRunResult): Artifact[] {
 
 let runToken = 0
 const turn = () => new Promise<void>((r) => setTimeout(r, 0))
+const isPoisoned = (err: unknown) => err instanceof WebAssembly.RuntimeError
+  || (err instanceof Error && err.message.includes('recursive use of an object'))
 
 function post(id: number, step: Omit<WorkerStep, 'artifacts'>, artifacts: Artifact[] = []) {
   const transfer = new Set<Transferable>()
@@ -75,56 +77,75 @@ function post(id: number, step: Omit<WorkerStep, 'artifacts'>, artifacts: Artifa
 
 /**
  * Evaluates one node at a time and gives the message loop a turn in between, so a newer request can take over at the
- * next node boundary. Cached ancestors are free, so running a node alone costs only that node.
+ * next node boundary. Preparation and ancestor traversal happen once, not once per node.
  */
 async function runGraph(m: Extract<WorkerRequest, { op: 'run' }>): Promise<WorkerResults['run']> {
   const e = engine!
   const mine = ++runToken
-  const graph = JSON.parse(m.graph)
   const targets: string[] | null = m.targets ? JSON.parse(m.targets) : null
-  const nodes: GNode[] = graph.nodes ?? []
-  const edges: GEdge[] = graph.edges ?? []
-  const order = plan(nodes, edges, targets, m.costs)
-  const t0 = Date.now()
-  if (!order) {
-    // let the engine report what is wrong (cycle, unknown type, ...)
-    const r: EngineRunResult = JSON.parse(e.run(m.graph, m.targets))
-    for (const [node, state] of Object.entries(r.nodes ?? {})) post(m.id, { node, state, log: [], n: 0, total: 0 })
-    return { status: r.status, error: r.error, log: r.log }
+  const known = m.knownArtifacts ? new Set(m.knownArtifacts) : null
+  if (targets?.length === 0) return { status: 'done', log: [] }
+  let prepared
+  try { prepared = e.prepare(m.graph, m.targets) } catch (err) {
+    if (isPoisoned(err)) throw err
+    return { status: 'error', error: err instanceof Error ? err.message : String(err), log: [] }
   }
-  const byId = new Map(nodes.map((n) => [n.id, n]))
-  const failed = new Set<string>()
-  let n = 0
-  for (const id of order) {
-    await turn()
-    if (mine !== runToken) throw new Error('superseded')
-    const node = byId.get(id)!
-    const upstream = edges.some((x) => x.to[0] === id && failed.has(x.from[0]))
-    if (upstream) {
-      const msg = 'an earlier node failed: fix that one first'
-      failed.add(id)
-      post(m.id, { node: id, state: { state: 'error', error: msg }, log: [{ at: Date.now(), t: (Date.now() - t0) / 1000, level: 'error', node: id, type: node.type, msg, ms: null }], n: ++n, total: order.length })
-      continue
+  let crashed = false
+  try {
+    const graph: { nodes: GNode[]; edges: GEdge[] } = JSON.parse(prepared.schedule())
+    const nodes = graph.nodes
+    const order = plan(nodes, graph.edges, null, m.costs)
+    const t0 = Date.now()
+    if (!order) throw new Error('Invalid prepared graph schedule')
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    let n = 0
+    for (const id of order) {
+      await turn()
+      if (mine !== runToken) throw new Error('superseded')
+      const node = byId.get(id)!
+      post(m.id, { node: id, state: { state: 'running' }, log: [], n, total: order.length })
+      await turn()
+      if (mine !== runToken) throw new Error('superseded')
+      let last = performance.now()
+      const progress = new ProgressBatch<WorkerLog>((label, frac, log) => {
+        post(m.id, { node: id, state: { state: 'running', progress: frac, message: label }, log, n, total: order.length })
+      })
+      e.set_progress((label: string, frac: number) => {
+        const now = performance.now()
+        const line: WorkerLog = { at: Date.now(), t: (Date.now() - t0) / 1000, level: 'debug', node: id, type: node.type, msg: `↳ ${label}`, ms: Math.round(now - last) }
+        last = now
+        progress.push(label, frac, line, now)
+      })
+      let r: EngineRunResult
+      // after a panic the module is poisoned and set_progress itself throws; the original error must win
+      try { r = JSON.parse(e.step(prepared, id)) } finally {
+        try { progress.flush(performance.now()) } finally {
+          try { e.set_progress(undefined) } catch { /* poisoned module */ }
+        }
+      }
+      if (r.status === 'error') return { status: 'error', error: r.error, log: [] }
+      const state = r.nodes[id]
+      const outputs = [...r.fresh ?? []]
+      // Browser blobs have an independent lifetime. Re-send a missing cached output
+      // without claiming it was freshly computed.
+      if (state.cached && state.key && m.knownArtifacts !== undefined && !known?.has(state.key)) {
+        for (const out of e.output_names(state.key)) outputs.push({ key: state.key, out })
+      }
+      post(m.id, { node: id, state, log: r.log ?? [], n: ++n, total: order.length }, collect(outputs))
+      if (outputs.length && state.key && known) {
+        known.delete(state.key)
+        known.add(state.key)
+        while (known.size > ARTIFACT_KEY_LIMIT) known.delete(known.values().next().value!)
+      }
     }
-    post(m.id, { node: id, state: { state: 'running' }, log: [], n, total: order.length })
-    await turn()
-    if (mine !== runToken) throw new Error('superseded')
-    let last = performance.now()
-    e.set_progress((label: string, frac: number) => {
-      const now = performance.now()
-      const line: WorkerLog = { at: Date.now(), t: (Date.now() - t0) / 1000, level: 'debug', node: id, type: node.type, msg: `↳ ${label}`, ms: Math.round(now - last) }
-      last = now
-      post(m.id, { node: id, state: { state: 'running', progress: frac, message: label }, log: [line], n, total: order.length })
-    })
-    let r: EngineRunResult
-    // after a panic the module is poisoned and set_progress itself throws; the original error must win
-    try { r = JSON.parse(e.run(m.graph, JSON.stringify([id]))) } finally { try { e.set_progress(undefined) } catch { /* poisoned module */ } }
-    if (r.status === 'error') return { status: 'error', error: r.error, log: [] }
-    const state = r.nodes[id]
-    if (state.state === 'error') failed.add(id)
-    post(m.id, { node: id, state, log: (r.log ?? []).filter((l) => l.node === id), n: ++n, total: order.length }, collect(r))
+    return { status: 'done', log: [] }
+  } catch (err) {
+    crashed = isPoisoned(err)
+    throw err
+  } finally {
+    // A panic may leave this handle borrowed too; the fatal-error path discards the entire worker.
+    if (!crashed) prepared.free()
   }
-  return { status: 'done', log: [] }
 }
 
 self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
@@ -154,16 +175,16 @@ self.onmessage = async (ev: MessageEvent<WorkerRequest>) => {
     }
     if (m.op === 'cancel') { runToken++; return }
     if (m.op === 'threads') return result(m, { n: threads, why, version: e.version() })
+    if (m.op === 'cachestats') return result(m, JSON.parse(e.cache_stats()) as WorkerResults['cachestats'])
     result(m, await runGraph(m))
   } catch (err) {
     // a Rust panic surfaces as a WebAssembly.RuntimeError and leaves the module unusable; any call made on
     // the poisoned module afterwards throws wasm-bindgen's "recursive use of an object" borrow error instead
-    const poisoned = err instanceof WebAssembly.RuntimeError
-      || (err instanceof Error && err.message.includes('recursive use of an object'))
+    const poisoned = isPoisoned(err)
     if (poisoned) {
       let reason = ''
       try { reason = engine?.last_panic() ?? '' } catch { /* the module is already dead */ }
-      const detail = reason || err.message
+      const detail = reason || (err instanceof Error ? err.message : String(err))
       return send({ kind: 'error', id: m.id, fatal: true, error: 'The engine crashed (' + detail + '). It was restarted; run again.' })
     }
     send({ kind: 'error', id: m.id, error: err instanceof Error ? err.message : String(err) })

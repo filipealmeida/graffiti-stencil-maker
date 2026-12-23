@@ -17,6 +17,22 @@ fn tree(bytes: &[u8]) -> Result<resvg::usvg::Tree, String> {
         .map_err(|e| format!("cannot read the SVG: {e}"))
 }
 
+/// Cache eligibility, not input validation: a linked file can change without
+/// changing the uploaded SVG. Nested data-URL SVGs use this resolver too.
+pub(crate) fn self_contained(bytes: &[u8]) -> bool {
+    if !is_svg(bytes) {
+        return true;
+    }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let external = AtomicBool::new(false);
+    let mut options = resvg::usvg::Options::default();
+    options.image_href_resolver.resolve_string = Box::new(|_, _| {
+        external.store(true, Ordering::Relaxed);
+        None
+    });
+    resvg::usvg::Tree::from_data(bytes, &options).is_ok() && !external.load(Ordering::Relaxed)
+}
+
 /// Size of the picture in its own units (pixels for bitmaps).
 pub fn size(bytes: &[u8]) -> Result<(u32, u32), String> {
     if is_svg(bytes) {

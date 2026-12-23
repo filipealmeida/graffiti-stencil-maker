@@ -212,7 +212,7 @@ function Canvas() {
   }, []);
 
   useEffect(() => {
-    Promise.all([api.nodeTypes(), api.restoreImages()]).then(([t]) => {
+    api.nodeTypes().then((t) => {
       s.setTypes(t);
       try {
         const saved = readAutosave()

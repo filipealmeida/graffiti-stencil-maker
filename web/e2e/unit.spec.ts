@@ -17,6 +17,48 @@ import { assignColour, mergeColours, parseColourMap, phaseAfterDrag, type Colour
 import RegionView from '../src/RegionView'
 import { backendUrl, chatMessages, customWorkflow, imageSettings, imageSourceGraph, parseWorkflow } from '../src/aiImage'
 import { hintFor } from '../src/findingAdvice'
+import { engineThreadBudget } from '../src/threadBudget'
+import { ProgressBatch } from '../src/progressBatch'
+
+test('progress batches preserve phases, ordered logs and the last update before completion', () => {
+  const sent: { label: string; fraction: number; logs: string[] }[] = []
+  const batch = new ProgressBatch<string>((label, fraction, logs) => sent.push({ label, fraction, logs }))
+  batch.push('tile 1/2: search 1/20', 0, 'a', 0)
+  batch.push('tile 1/2: search 2/20', 0.1, 'b', 10)
+  batch.push('tile 1/2: search 3/20', 0.2, 'c', 20)
+  batch.push('tile 1/2: search 4/20', 0.3, 'd', 50)
+  batch.push('tile 1/2: search 5/20', 0.4, 'e', 55)
+  batch.push('tile 2/2: search 1/20', 0.5, 'f', 56)
+  batch.push('tile 2/2: build', 0.8, 'g', 57)
+  batch.push('tile 2/2: build', 0.9, 'h', 58)
+  batch.flush(59)
+  batch.flush(60)
+  expect(sent).toEqual([
+    { label: 'tile 1/2: search 1/20', fraction: 0, logs: ['a'] },
+    { label: 'tile 1/2: search 4/20', fraction: 0.3, logs: ['b', 'c', 'd'] },
+    { label: 'tile 1/2: search 5/20', fraction: 0.4, logs: ['e'] },
+    { label: 'tile 2/2: search 1/20', fraction: 0.5, logs: ['f'] },
+    { label: 'tile 2/2: build', fraction: 0.8, logs: ['g'] },
+    { label: 'tile 2/2: build', fraction: 0.9, logs: ['h'] },
+  ])
+})
+
+test('progress batches bound buffered logs even during a very fast phase', () => {
+  const sent: number[][] = []
+  const batch = new ProgressBatch<number>((_label, _fraction, logs) => sent.push(logs))
+  for (let i = 0; i < 300; i++) batch.push(`building ${i}/300`, i / 300, i, 0)
+  batch.flush(0)
+  expect(sent.map((logs) => logs.length)).toEqual([1, 128, 128, 43])
+  expect(sent.flat()).toEqual(Array.from({ length: 300 }, (_, i) => i))
+})
+
+test('engine thread budgets preserve the primary and reserve a core for the page where possible', () => {
+  for (const [cores, primary, helper] of [[1, 1, 1], [2, 1, 1], [3, 1, 1], [4, 2, 1], [5, 2, 2], [8, 4, 3], [14, 7, 6], [16, 8, 7]]) {
+    expect(engineThreadBudget(cores, false)).toBe(primary)
+    expect(engineThreadBudget(cores, true)).toBe(helper)
+    if (cores >= 3) expect(primary + helper).toBeLessThan(cores)
+  }
+})
 
 test('print readiness advice links common findings to safe next actions', () => {
   expect(hintFor('10 pieces loose in 4 tiles')).toMatchObject({ add: 'bridges' })

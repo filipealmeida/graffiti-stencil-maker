@@ -1,14 +1,34 @@
 use crate::{args::Args, fail, fonts, graph};
+use clap::Parser;
 use serde_json::Value as Json;
-use std::{fs, path::PathBuf, time::Instant};
+use std::{
+    fs,
+    io::{self, BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    time::Instant,
+};
 use stencil_core::graph::Engine;
 
-pub(crate) fn run(a: &Args, engine: &mut Engine, graph: &mut Json, t: Instant) -> Json {
+pub(crate) fn run_one(a: &Args, previous: Option<Engine>) -> Engine {
+    stencil_core::init_threads(a.threads);
+    let t = Instant::now();
+    let mut engine = Engine::new();
+    let (mut graph, stem, dir) = graph::load_input(a, &mut engine);
     if let Some(pic) = &a.source {
-        graph::use_picture(engine, graph, pic);
+        graph::use_picture(&mut engine, &mut graph, pic);
     }
-    graph::apply_sets(graph, &a.set);
-    fonts::prepare(engine, graph, &a.font, &a.font_dir);
+    graph::apply_sets(&mut graph, &a.set);
+    fonts::prepare(&mut engine, &mut graph, &a.font, &a.font_dir);
+    if let Some(previous) = previous {
+        engine.reuse_cache_from(previous);
+    }
+    let result = run(a, &mut engine, &graph, t);
+    crate::output::write_outputs(a, &engine, &graph, &result, &stem, &dir, t);
+    engine
+}
+
+fn run(a: &Args, engine: &mut Engine, graph: &Json, t: Instant) -> Json {
     stencil_core::progress::set_hook(Some(std::rc::Rc::new(move |label, fraction| {
         eprintln!(
             "progress {:3.0}% ({:.1}s): {label}",
@@ -68,6 +88,77 @@ pub(crate) fn run(a: &Args, engine: &mut Engine, graph: &mut Json, t: Instant) -
     result
 }
 
+const COMPLETED: &str = "stencil-sweep-completed";
+
+/// A fatal CLI error or panic exits this worker, not the supervisor. The next
+/// combination starts a fresh worker and never inherits a partially failed run.
+pub(crate) fn sweep_worker() {
+    let mut previous = None;
+    for line in io::stdin().lock().lines() {
+        let line = line.unwrap_or_else(|e| fail(&format!("cannot read sweep request: {e}")));
+        let argv: Vec<String> = serde_json::from_str(&line)
+            .unwrap_or_else(|e| fail(&format!("invalid sweep request: {e}")));
+        let a = Args::parse_from(argv);
+        previous = Some(run_one(&a, previous.take()));
+        println!("{COMPLETED}");
+        io::stdout()
+            .flush()
+            .unwrap_or_else(|e| fail(&format!("cannot complete sweep request: {e}")));
+    }
+}
+
+struct SweepWorker {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+impl SweepWorker {
+    fn start(exe: &Path) -> io::Result<Self> {
+        let mut child = Command::new(exe)
+            .arg("--sweep-worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        Ok(Self {
+            input: child.stdin.take().expect("piped worker stdin"),
+            output: BufReader::new(child.stdout.take().expect("piped worker stdout")),
+            child,
+        })
+    }
+
+    fn run(&mut self, args: &[&str]) -> io::Result<()> {
+        let argv: Vec<_> = std::iter::once("stencil")
+            .chain(args.iter().copied())
+            .collect();
+        serde_json::to_writer(&mut self.input, &argv)?;
+        writeln!(self.input)?;
+        self.input.flush()?;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if self.output.read_line(&mut line)? == 0 {
+                let status = self.child.wait()?;
+                return Err(io::Error::other(format!(
+                    "sweep worker exited {status} before completing the run"
+                )));
+            }
+            // Single-run statistics also use stdout; acknowledge only after all
+            // output writing succeeds.
+            if line.trim_end() == COMPLETED {
+                return Ok(());
+            }
+        }
+    }
+}
+
+impl Drop for SweepWorker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// A number from the report's metrics for the summary table, or a dash when the run has none.
 fn metric(report: &Json, key: &str) -> String {
     report["metrics"][key]
@@ -100,7 +191,7 @@ fn child_args(argv: &[String]) -> Vec<String> {
     out
 }
 
-/// --batch and --sweep: one child run per picture and value, each in its own folder, then a summary.
+/// --batch and --sweep: each picture/value gets its own outputs and summary row.
 pub(crate) fn run_many(a: &Args, argv: &[String]) {
     let mut sweeps: Vec<(String, Vec<String>)> = Vec::new();
     for s in &a.sweep {
@@ -159,6 +250,7 @@ pub(crate) fn run_many(a: &Args, argv: &[String]) {
     });
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&format!("cannot find myself: {e}")));
     let base = child_args(argv);
+    let mut worker: Option<SweepWorker> = None;
     let mut rows =
         vec!["run,status,verdict,findings,seam_step_mm,paint_under_blocks_mm2,seconds".to_string()];
     let mut failed = 0;
@@ -185,24 +277,52 @@ pub(crate) fn run_many(a: &Args, argv: &[String]) {
             let dir = root.join(&name);
             fs::create_dir_all(&dir)
                 .unwrap_or_else(|e| fail(&format!("cannot create {}: {e}", dir.display())));
-            let mut cmd = std::process::Command::new(&exe);
-            cmd.args(&base)
-                .arg("-o")
-                .arg(&dir)
-                .arg("--report-file")
-                .arg(dir.join("report.json"));
+            let mut args: Vec<std::ffi::OsString> = base.iter().map(Into::into).collect();
+            args.extend([
+                "-o".into(),
+                dir.clone().into_os_string(),
+                "--report-file".into(),
+                dir.join("report.json").into_os_string(),
+            ]);
             if let Some(p) = pic {
-                cmd.arg("--source").arg(p);
+                args.extend(["--source".into(), p.as_os_str().to_owned()]);
             }
             for (t, v) in combo {
-                cmd.arg("--set").arg(format!("{t}={v}"));
+                args.extend(["--set".into(), format!("{t}={v}").into()]);
             }
             eprintln!("== {name}");
             let t = Instant::now();
-            let ok = cmd
-                .stdout(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success());
+            let worker_args: Option<Vec<_>> = args.iter().map(|arg| arg.to_str()).collect();
+            let ok = if let Some(worker_args) = worker_args.filter(|_| combos.len() > 1) {
+                if worker.is_none() {
+                    match SweepWorker::start(&exe) {
+                        Ok(w) => worker = Some(w),
+                        Err(e) => eprintln!("error: cannot start sweep worker: {e}"),
+                    }
+                }
+                worker.as_mut().is_some_and(|w| match w.run(&worker_args) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        eprintln!("error: {name}: {e}");
+                        false
+                    }
+                })
+            } else {
+                match Command::new(&exe)
+                    .args(&args)
+                    .stdout(Stdio::null())
+                    .status()
+                {
+                    Ok(status) => status.success(),
+                    Err(e) => {
+                        eprintln!("error: cannot start {name}: {e}");
+                        false
+                    }
+                }
+            };
+            if !ok {
+                worker = None;
+            }
             let report: Json = fs::read_to_string(dir.join("report.json"))
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
@@ -226,6 +346,7 @@ pub(crate) fn run_many(a: &Args, argv: &[String]) {
             ));
         }
     }
+    drop(worker);
     let csv = root.join("summary.csv");
     crate::output::write(&csv, rows.join("\n").as_bytes());
     for r in &rows {
